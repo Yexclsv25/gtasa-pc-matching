@@ -3,8 +3,8 @@
 1.0.6 now brings the things testers asked for: a **cheat panel** on the touch
 controls, your own music in the game, and a real shadow setting.
 
-**This build is still called 1.0.6** (versionCode **23**, so it installs over
-the earlier 1.0.6 builds), with the cheats added.
+**This build is still called 1.0.6** (versionCode **24**, so it installs over
+the earlier 1.0.6 builds), with the cheats added and the dance minigame fixed.
 
 Everything from 1.0.5 is here: the official Discord button, the mouse-based
 drag camera, D-pad conversations, the resume black-screen fix, retry/skip on
@@ -97,6 +97,20 @@ active cheat again turns it off, as on PC.
 **Type a code** accepts any PC San Andreas code for codes not in the list (the
 PC codes differ from the console ones: `INEEDSOMEHELP`, not `HESOYAM`).
 
+### Life's a Beach: the dance works on the D-pad
+
+The dance challenge in **Life's a Beach** (and the dance floor in the clubs)
+reads the **left analogue stick**, as on PC where the arrow keys are bound to
+it — not the D-pad. The port's D-pad is wired to conversations and group
+control, so the arrows on screen did nothing and the mission could not be
+passed, while the same D-pad went on answering conversations in free roam.
+
+Now, while a minigame is running, the on-screen D-pad also pushes the left
+stick in the direction held, with full deflection. Press the arrow that the
+game shows, as before, and the dance scores. Outside a minigame nothing
+changes: the D-pad still answers conversations and drives the menus. Physical
+controllers get the same help, and their left stick keeps working as it did.
+
 ### Saves
 
 Saves still work exactly as before: the game's user folder is
@@ -106,7 +120,7 @@ that folder with a file manager.
 
 ### Version
 
-Version `1.0.6` (versionCode **23**). It installs straight over the earlier
+Version `1.0.6` (versionCode **24**). It installs straight over the earlier
 1.0.6 builds and older 1.0.x builds — same signing key, no uninstall needed.
 
 ---
@@ -151,6 +165,8 @@ Version `1.0.6` (versionCode **23**). It installs straight over the earlier
 - **Cheats:** tap **CHEATS**, choose Vehicles → Rhino tank; the tank should
   spawn next to CJ with the game's "cheat activated" message. Tap the same
   cheat again to turn it off.
+- **Dance:** in Life's a Beach, the dance challenge should score when you
+  press the on-screen D-pad arrows in time with the arrows on screen.
 - **Saves:** LOAD GAME should list the saves in `<game folder>/user`.
 - **Shadows:** set Off, walk a busy street; set High and compare. Takes effect
   on the next PLAY.

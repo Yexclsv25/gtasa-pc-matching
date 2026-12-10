@@ -1263,6 +1263,10 @@ static void NotePadStart(Pad &pad, const PortPadState &state)
     RsKeyboardEventHandler(down ? rsKEYDOWN : rsKEYUP, &key);
 }
 
+// The scripts' minigame flag (platform/osw_linux.cpp reads CTheScripts): the dance
+// challenge reads the left stick, and the D-pad stands in for it while it is set.
+extern "C" bool PortMiniGameInProgress(void);
+
 static void ReadPadState(Pad &pad, PortPadState *state)
 {
     if (pad.controller) {
@@ -1331,6 +1335,28 @@ bool PortPadGetState(int index, PortPadState *state)
         }
     }
 #endif
+    // Life's a Beach's dance challenge and the dance floor read the left stick
+    // (GET_POSITION_OF_ANALOGUE_STICKS, 0x0494), not the D-pad: the script that runs them
+    // asks for a direction as a stick deflection and compares its angle and length. The
+    // touch overlay has no second stick under the thumb, and its D-pad is the arrow pad
+    // the games show, so while a minigame is in progress its arrows push the left stick
+    // too, as the PC's arrow keys do through GO_FORWARD/GO_BACK/GO_LEFT/GO_RIGHT.
+    // D-pad buttons in PortPadState: 12 up, 13 right, 14 down, 15 left (ReadPadState's
+    // controller table and the overlay's own button numbers).
+    if (index == 0 && PortMiniGameInProgress()) {
+        int x = state->axes[PORT_PAD_AXIS_X];
+        int y = state->axes[PORT_PAD_AXIS_Y];
+        if (state->buttons[13])
+            x = 32767;
+        else if (state->buttons[15])
+            x = -32767;
+        if (state->buttons[14])
+            y = 32767;
+        else if (state->buttons[12])
+            y = -32767;
+        state->axes[PORT_PAD_AXIS_X] = x;
+        state->axes[PORT_PAD_AXIS_Y] = y;
+    }
     return true;
 }
 

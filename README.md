@@ -260,11 +260,13 @@ no game assets.
 the modloader, so loose-file and replacement-data mods are ignored; user tracks play MP3, OGG and WAV only; the
 renderer is OpenGL ES 2 only; there is no online multiplayer.
 
-The latest release is 1.0.6 (versionCode 23), which adds a **CHEATS** panel to
+The latest release is 1.0.6 (versionCode 24), which adds a **CHEATS** panel to
 the touch controls: every PC San Andreas cheat code, in groups (vehicles,
 weapons, money and stats, player, world and weather, people and cars), tapped
 and typed into the game exactly as a keyboard would, plus **Type a code** for
-any PC code not listed. It also has the PC's **User Track Player**: the
+any PC code not listed. It also fixes **Life's a Beach**: the on-screen D-pad
+now dances, because during a minigame it drives the left stick the dance
+challenge reads. It also has the PC's **User Track Player**: the
 launcher's **Add music** button copies your own MP3, OGG or WAV files into
 `<game folder>/user/User Tracks`, and the radio's User Track Player station
 plays them, rescanned at every start. It also has the real **Shadows** setting

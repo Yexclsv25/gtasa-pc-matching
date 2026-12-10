@@ -313,9 +313,13 @@ errors.
   into the game's cheat string a letter a frame, so the game's help message
   and **times cheated** stat behave as on PC; tapping an active cheat again
   turns it off.
+- **Minigames:** while a scripted minigame is in progress (Life's a Beach's
+  dance challenge, the club dance floor), the D-pad also pushes the left stick,
+  because those scripts read a stick, not the D-pad. The arrows on screen now
+  score; outside a minigame the D-pad still answers conversations.
 - **Saves in `<game folder>/user`.** Older builds' saves are copied over once.
-- Version `1.0.6` (versionCode 23), installing over the earlier 1.0.6
-  (versionCode 20/22) and 1.0.5.
+- Version `1.0.6` (versionCode 24), installing over the earlier 1.0.6
+  (versionCode 20/22/23) and 1.0.5.
 
 ### 1.0.5 — official Discord, mouse-based drag camera
 

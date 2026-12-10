@@ -62,6 +62,7 @@
 #include "Core/Timer.h"
 #include "Control/cheat.h"
 #include "Control/conversations.h"
+#include "Control/script.h"
 #include "Control/replay.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/PC/GameAudioEvents.h"
@@ -1653,6 +1654,15 @@ static bool PortIsMapScreen(void)
 // Whether the game is waiting for the player's yes/no answer to a conversation.
 // The PC pad answers it with D-pad right (yes) and left (no); the touch overlay
 // shows those two arrows as YES/NO while this is true.
+// The scripts' minigame flag (SET_MINIGAME_IN_PROGRESS, 0x09BD): the dance floor and
+// Life's a Beach's dance challenge set it while they read the left stick with
+// GET_POSITION_OF_ANALOGUE_STICKS (0x0494). window_sdl2.cpp turns the touch D-pad
+// into that stick for as long as it is set, so the overlay's arrows play the game.
+extern "C" bool PortMiniGameInProgress(void)
+{
+    return CTheScripts::bMiniGameInProgress != 0;
+}
+
 static bool PortConversationPrompt()
 {
     for (int i = 0; i < NUM_CONVERSATIONS; i++) {
