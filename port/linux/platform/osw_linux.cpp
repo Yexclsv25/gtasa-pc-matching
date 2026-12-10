@@ -1651,9 +1651,6 @@ static bool PortIsMapScreen(void)
     return noted != 0 && PortNanoseconds() - noted < 250000000ULL;
 }
 
-// Whether the game is waiting for the player's yes/no answer to a conversation.
-// The PC pad answers it with D-pad right (yes) and left (no); the touch overlay
-// shows those two arrows as YES/NO while this is true.
 // The scripts' minigame flag (SET_MINIGAME_IN_PROGRESS, 0x09BD): the dance floor and
 // Life's a Beach's dance challenge set it while they read the left stick with
 // GET_POSITION_OF_ANALOGUE_STICKS (0x0494). window_sdl2.cpp turns the touch D-pad
@@ -1663,6 +1660,9 @@ extern "C" bool PortMiniGameInProgress(void)
     return CTheScripts::bMiniGameInProgress != 0;
 }
 
+// Whether the game is waiting for the player's yes/no answer to a conversation.
+// The PC pad answers it with D-pad right (yes) and left (no); the touch overlay
+// shows those two arrows as YES/NO while this is true.
 static bool PortConversationPrompt()
 {
     for (int i = 0; i < NUM_CONVERSATIONS; i++) {
