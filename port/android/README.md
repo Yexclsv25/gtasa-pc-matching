@@ -58,10 +58,9 @@ including what does *not* work.
 4. The launcher writes its settings to the app's private files folder. The
    game's user files — the saves (`GTASAsf1.b` … `GTASAsf8.b`), `gta_sa.set`,
    `settings.ini` and the gallery — live in **`<game folder>/user`**, where a
-   file manager can add a downloaded save. Reinstalling the APK keeps them;
-   the launcher's **Save folder**, **Import saves** and **Export saves**
-   buttons work on the same folder. The **MUSIC (USER TRACKS)** card's **Add
-   music** button copies MP3, OGG or WAV files into
+   file manager can add a downloaded save. Reinstalling the APK keeps them.
+   The **MUSIC (USER TRACKS)** card's **Add music** button copies MP3, OGG or
+   WAV files into
    `<game folder>/user/User Tracks`, where the radio's **User Track Player**
    station plays them; the folder is rescanned on every start.
 
@@ -242,10 +241,8 @@ file check, and the **Copy log** action.
 
 - **Saves and `gta_sa.set`** are in **`<game folder>/user`**. Older builds kept
   them in the app's private files folder; the port copies those over once, on
-  the first start after updating. The launcher's **SAVE FILES** card shows the
-  folder (**Copy path**), **Import saves** from the system file picker (a
-  `GTASAsfN.b` keeps its slot, any other name takes the first free one) and
-  **Export saves** to `Download/GTA-SA-Port/saves/`.
+  the first start after updating. Copy a save into the folder with a file
+  manager; the launcher's SAVE FILES card was removed for now.
 - **`launcher.conf`** is in the app's private files folder.
 - **`port.log`** is in the game folder (`GTA-SA/port.log`) and mirrors the
   game's stdout/stderr. **Copy log** copies the last part of it.
@@ -311,11 +308,14 @@ errors.
   setting the port has. Low cuts the expensive half of the shadow path — the
   baked map polys, half the real-time casters and every other camera update;
   Off removes ground shadows; High restores PC's full path.
-- **Saves in `<game folder>/user`**, with the **SAVE FILES** card: the folder
-  and its path, **Import saves** through the system file picker, **Export
-  saves** to Downloads. Older builds' saves are copied over once.
-- Version `1.0.6` (versionCode 20), installing over the earlier 1.0.6
-  (versionCode 19) and 1.0.5.
+- **Cheats:** a **CHEATS** pill on the touch pad (in play) opens the game's
+  own PC cheat codes by group, plus **Type a code**. A tapped code is typed
+  into the game's cheat string a letter a frame, so the game's help message
+  and **times cheated** stat behave as on PC; tapping an active cheat again
+  turns it off.
+- **Saves in `<game folder>/user`.** Older builds' saves are copied over once.
+- Version `1.0.6` (versionCode 23), installing over the earlier 1.0.6
+  (versionCode 20/22) and 1.0.5.
 
 ### 1.0.5 — official Discord, mouse-based drag camera
 

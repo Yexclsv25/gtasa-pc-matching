@@ -1,10 +1,10 @@
-# GTA SA Port 1.0.6 — User Track Player, Shadows, and save files you can reach
+# GTA SA Port 1.0.6 — Cheats, User Track Player and Shadows
 
-1.0.6 now brings three things testers asked for: your own music in the game,
-a real shadow setting, and saves in a folder a file manager can reach.
+1.0.6 now brings the things testers asked for: a **cheat panel** on the touch
+controls, your own music in the game, and a real shadow setting.
 
-**This build is still called 1.0.6** (versionCode **20**, so it installs over
-the earlier 1.0.6), with the user tracks added.
+**This build is still called 1.0.6** (versionCode **23**, so it installs over
+the earlier 1.0.6 builds), with the cheats added.
 
 Everything from 1.0.5 is here: the official Discord button, the mouse-based
 drag camera, D-pad conversations, the resume black-screen fix, retry/skip on
@@ -74,31 +74,40 @@ shadow option, so this is the only place it is set, and it is read at start.
 map's baked shadow polys and half the real-time casters. **Off** removes ground
 shadows entirely and is the fastest. **High** is PC's path.
 
-### Save files in the game folder
+### Cheats on the touch controls
 
-The game's user folder — saves (`GTASAsf1.b` … `GTASAsf8.b`), `gta_sa.set`,
-`settings.ini`, the gallery — is **`<game folder>/user`** instead of the app's
-private storage. Copy a downloaded save there with any file manager and it
-appears in **LOAD GAME**.
+The on-screen pad has a **CHEATS** pill at the top centre, in play only. It
+opens the game's own cheat codes, grouped:
 
-The launcher's **SAVE FILES** card has:
+- **Vehicles** — Rhino, Hydra, Hunter, Hotring Racer, jetpack-carrying cars and
+  the rest.
+- **Weapons & health** — the three weapon sets, infinite ammo, bulletproof CJ,
+  adrenaline.
+- **Money, stats & wanted** — money/health/armour, wanted level up or down,
+  stats and body cheats.
+- **Player** — jetpack, parachute, high jump, mega jump, drive-by.
+- **World & weather** — every weather, time, riot, chaos and empty streets.
+- **People & cars** — Elvises, clowns, gangs, traffic and car behaviour.
 
-- **Save folder** — shows the exact path, with **Copy path**.
-- **Import saves** — pick one or more `.b` files with the system file picker.
-  A `GTASAsfN.b` keeps its slot; any other name goes into the first free slot.
-- **Export saves** — copies every `GTASAsf1.b` … `GTASAsf8.b` to
-  `Download/GTA-SA-Port/saves/`, ready to share or keep.
+Tap a cheat and it activates a moment later, with the game's usual help bubble
+and its **times cheated** stat, because the port types the code into the game's
+own cheat string (one letter a frame), exactly as a keyboard would. Tapping an
+active cheat again turns it off, as on PC.
 
-On the first start after updating, the saves and settings left in the old
-private folder are copied over once. If the all-files access was not granted
-and the game folder cannot be written, the port keeps the private folder
-instead.
+**Type a code** accepts any PC San Andreas code for codes not in the list (the
+PC codes differ from the console ones: `INEEDSOMEHELP`, not `HESOYAM`).
+
+### Saves
+
+Saves still work exactly as before: the game's user folder is
+**`<game folder>/user`**, and saves are `GTASAsf1.b` … `GTASAsf8.b` there. The
+launcher's **SAVE FILES** card is removed for now, as asked; copy a save into
+that folder with a file manager.
 
 ### Version
 
-Version `1.0.6` (versionCode **20**). It installs straight over the earlier
-1.0.6 (versionCode 19) and older 1.0.x builds — same signing key, no uninstall
-needed.
+Version `1.0.6` (versionCode **23**). It installs straight over the earlier
+1.0.6 builds and older 1.0.x builds — same signing key, no uninstall needed.
 
 ---
 
@@ -124,8 +133,10 @@ needed.
 ## Install and quick checks
 
 1. Install `GTA-SA-Port-1.0.6.apk` over the earlier 1.0.6 (same signing key).
-2. Open the launcher, tap **Add music**, pick a few MP3s (or OGG/WAV files).
-3. Tap **PLAY**, then choose the **User Track Player** radio station.
+2. Tap **PLAY**, start or load a game, then tap **CHEATS** at the top of the
+   screen and pick one.
+3. In the launcher, tap **Add music**, pick a few MP3s (or OGG/WAV files), then
+   choose the **User Track Player** radio station in the game.
 
 ### Quick checks
 
@@ -137,8 +148,10 @@ needed.
   next one.
 - **Rescan:** add a song with a file manager while the game is closed, start
   the game again; the new song should be in the list.
-- **Saves:** LOAD GAME should list the saves in `<game folder>/user`; Import
-  and Export work on the same folder.
+- **Cheats:** tap **CHEATS**, choose Vehicles → Rhino tank; the tank should
+  spawn next to CJ with the game's "cheat activated" message. Tap the same
+  cheat again to turn it off.
+- **Saves:** LOAD GAME should list the saves in `<game folder>/user`.
 - **Shadows:** set Off, walk a busy street; set High and compare. Takes effect
   on the next PLAY.
 - **Camera, D-pad, resume, missions:** as in 1.0.5.

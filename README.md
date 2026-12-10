@@ -260,13 +260,16 @@ no game assets.
 the modloader, so loose-file and replacement-data mods are ignored; user tracks play MP3, OGG and WAV only; the
 renderer is OpenGL ES 2 only; there is no online multiplayer.
 
-The latest release is 1.0.6 (versionCode 20), which adds the PC's **User Track
-Player**: the launcher's **Add music** button copies your own MP3, OGG or WAV
-files into `<game folder>/user/User Tracks`, and the radio's User Track Player
-station plays them, rescanned at every start. It also has the real
-**Shadows** setting (Low, Off and High) and the **`<game folder>/user`**
-folder for saves, with **Import**/**Export saves** in the launcher; saves from
-older builds are moved over once.
+The latest release is 1.0.6 (versionCode 23), which adds a **CHEATS** panel to
+the touch controls: every PC San Andreas cheat code, in groups (vehicles,
+weapons, money and stats, player, world and weather, people and cars), tapped
+and typed into the game exactly as a keyboard would, plus **Type a code** for
+any PC code not listed. It also has the PC's **User Track Player**: the
+launcher's **Add music** button copies your own MP3, OGG or WAV files into
+`<game folder>/user/User Tracks`, and the radio's User Track Player station
+plays them, rescanned at every start. It also has the real **Shadows** setting
+(Low, Off and High) and the **`<game folder>/user`** folder for saves; saves
+from older builds are moved over once.
 It keeps everything from 1.0.5: the port's **official Discord server**
 (<https://discord.gg/q7F2nTwqey>, also a button in the launcher) and the
 drag-to-look camera that reads relative mouse motion, the input the PC's
