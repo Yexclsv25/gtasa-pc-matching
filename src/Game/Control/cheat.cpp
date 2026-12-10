@@ -258,8 +258,86 @@ uint32 CCheat::m_aCheatHashKeys[NUM_CHEATS] = {
     0,
 };
 
+#if defined(GTA_PORT)
+// The port's cheat menu (the touch overlay's): the codes it sends are typed into PC's own cheat
+// string, one letter a frame, so AddToCheatString finds each by hash exactly as it does the
+// keyboard's (CheatKeys.h). The UI thread posts a code; the game thread, inside DoCheats, types it.
+#define PORT_CHEAT_QUEUE 8
+#define PORT_CHEAT_CODE_LENGTH 64
+
+static char PortCheatCodes[PORT_CHEAT_QUEUE][PORT_CHEAT_CODE_LENGTH];
+static volatile int PortCheatHead;  // written by the UI thread, read by the game thread
+static volatile int PortCheatTail;  // the game thread's
+static volatile int PortCheatQueueLock;
+static char PortCheatTyping[PORT_CHEAT_CODE_LENGTH];
+static int PortCheatTypingLength;
+static int PortCheatTypingIndex;
+
+extern "C" void PortCheatRequest(const char *code)
+{
+    int next;
+    int i;
+
+    if (!code)
+        return;
+    if (!code[0])
+        return;
+
+    while (__sync_lock_test_and_set(&PortCheatQueueLock, 1))
+        ;
+    next = (PortCheatHead + 1) % PORT_CHEAT_QUEUE;
+    if (next != PortCheatTail)
+    {
+        for (i = 0; i < PORT_CHEAT_CODE_LENGTH - 1 && code[i]; i++)
+        {
+            char c = code[i];
+            if (c >= 'a' && c <= 'z')
+                c -= 'a' - 'A';
+            PortCheatCodes[PortCheatHead][i] = c;
+        }
+        PortCheatCodes[PortCheatHead][i] = 0;
+        PortCheatHead = next;
+    }
+    __sync_lock_release(&PortCheatQueueLock);
+}
+
+// one letter of the current code a frame: the game's own input also lands a letter a frame
+static void PortCheatPump()
+{
+    // a cutscene ignores typed keys (AddToCheatString returns at once): wait with the code
+    if (CCutsceneMgr::IsCutsceneRunning())
+        return;
+
+    if (PortCheatTypingIndex >= PortCheatTypingLength)
+    {
+        if (PortCheatTail == (int)PortCheatHead)
+            return;
+
+        PortCheatTypingLength = 0;
+        while (PortCheatTypingLength < PORT_CHEAT_CODE_LENGTH - 1 &&
+               PortCheatCodes[PortCheatTail][PortCheatTypingLength])
+        {
+            PortCheatTyping[PortCheatTypingLength] = PortCheatCodes[PortCheatTail][PortCheatTypingLength];
+            PortCheatTypingLength++;
+        }
+        PortCheatTyping[PortCheatTypingLength] = 0;
+        PortCheatTail = (PortCheatTail + 1) % PORT_CHEAT_QUEUE;
+        PortCheatTypingIndex = 0;
+        if (PortCheatTypingLength == 0)
+            return;
+    }
+
+    CCheat::AddToCheatString(PortCheatTyping[PortCheatTypingIndex]);
+    PortCheatTypingIndex++;
+}
+#endif
+
 void CCheat::DoCheats()
 {
+#if defined(GTA_PORT)
+    PortCheatPump();
+#endif
+
     for (int32 i = 0; i < 256; i++)
     {
         // RV: libGTASA inlines CPad::GetKeyJustDown here (inlined call at line 823; Android's

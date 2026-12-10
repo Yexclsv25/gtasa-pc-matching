@@ -1,15 +1,19 @@
 package mu.alma.gtasa.port;
 
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.text.InputType;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.EditText;
 
 import org.libsdl.app.SDLActivity;
 
@@ -98,6 +102,7 @@ public class TouchControlsView extends View implements Runnable {
         boolean showOnFoot = true;
         boolean showInMenu = false;
         boolean alwaysKey = false;  // a front-end key in play too (the pause button)
+        boolean opensCheats = false;  // the CHEATS pill: opens the cheat panel, presses nothing
 
         float x, y, r;
         int pointerId = -1;
@@ -172,7 +177,7 @@ public class TouchControlsView extends View implements Runnable {
     private long tapDownTime;
 
     /** Drawn on the overlay so a screenshot tells this build from an older one. */
-    private static final String BUILD_TAG = "PS PAD 1.0.6-dbg2";
+    private static final String BUILD_TAG = "PS PAD 1.0.6";
 
     public TouchControlsView(Context context, float scale, float opacity, float lookSensitivity,
                              boolean invertLookX, boolean invertLookY) {
@@ -230,6 +235,10 @@ public class TouchControlsView extends View implements Runnable {
         add("L3", PAD_LEFT_STICK, -1, 0, 0.285f, 0.600f, 0.040f, SYMBOL_NONE, false);
         add("R3", PAD_RIGHT_STICK, -1, 0, 0.700f, 0.940f, 0.036f, SYMBOL_NONE, false);
 
+        // the cheat panel, top centre: it opens a list of the game's own cheat codes
+        Control cheats = add("CHEATS", -1, -1, 0, 0.5f, 0.182f, 0.033f, SYMBOL_NONE, true);
+        cheats.opensCheats = true;
+
         labelPaint.setTextAlign(Paint.Align.CENTER);
         labelPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
     }
@@ -241,9 +250,198 @@ public class TouchControlsView extends View implements Runnable {
         return control;
     }
 
+    // ---- cheats ----------------------------------------------------------
+
+    /* PC's cheat codes, grouped for the panel: the texts tools/cheat-keys.py hashes
+     * (src/Game/Control/CheatKeys.h). The native side types the code into the game's own
+     * cheat string, so the game shows its usual "cheat activated" message and counts the
+     * stat, exactly as if the letters had come from a keyboard. */
+    private static final String[] CHEAT_GROUPS = {
+            "Vehicles", "Weapons & health", "Money, stats & wanted",
+            "Player", "World & weather", "People & cars",
+    };
+
+    private static final String[][] CHEATS = {
+            // Vehicles
+            {"Rhino tank", "TIMETOKICKASS", "0"},
+            {"Hotring Racer", "OLDSPEEDDEMON", "0"},
+            {"Bloodring Banger", "NOTFORPUBLICROADS", "0"},
+            {"Rancher", "JUSTTRYANDSTOPME", "0"},
+            {"Hearse", "WHERESTHEFUNERAL", "0"},
+            {"Lovefist limo", "CELEBRITYSTATUS", "0"},
+            {"Trashmaster", "TRUEGRIME", "0"},
+            {"Golf cart", "18HOLES", "0"},
+            {"Hydra", "JUMPJET", "0"},
+            {"Vortex", "IWANTTOHOVER", "0"},
+            {"Hunter", "OHDUDE", "0"},
+            {"Quad", "FOURWHEELFUN", "0"},
+            {"Tanker", "HITTHEROADJACK", "0"},
+            {"Dozer", "ITSALLBULL", "0"},
+            {"Stunt plane", "FLYINGTOSTUNT", "0"},
+            {"Monster truck", "MONSTERMASH", "0"},
+            // Weapons & health
+            {"Weapons set 1", "THUGSARMOURY", "1"},
+            {"Weapons set 2", "PROFESSIONALSKIT", "1"},
+            {"Weapons set 3", "NUTTERSTOYS", "1"},
+            {"Suicide", "GOODBYECRUELWORLD", "1"},
+            {"Bulletproof CJ", "NOONECANHURTME", "1"},
+            {"Super punch", "STINGLIKEABEE", "1"},
+            {"Adrenaline", "TAKEACHILLPILL", "1"},
+            {"Infinite ammo", "FULLCLIP", "1"},
+            // Money, stats & wanted
+            {"Money, health & armour", "INEEDSOMEHELP", "2"},
+            {"Raise wanted level", "TURNUPTHEHEAT", "2"},
+            {"Lower wanted level", "TURNDOWNTHEHEAT", "2"},
+            {"Make CJ fat", "WHOATEALLTHEPIES", "2"},
+            {"Max muscle", "BUFFMEUP", "2"},
+            {"Min muscle & fat", "LEANANDMEAN", "2"},
+            {"No wanted level", "IDOASIPLEASE", "2"},
+            {"Six-star wanted level", "BRINGITON", "2"},
+            {"No hunger", "IAMNEVERHUNGRY", "2"},
+            {"Max respect", "WORSHIPME", "2"},
+            {"Max sex appeal", "HELLOLADIES", "2"},
+            {"Max stamina", "ICANGOALLNIGHT", "2"},
+            {"Max weapon skills", "PROFESSIONALKILLER", "2"},
+            {"Max vehicle skills", "NATURALTALENT", "2"},
+            // Player
+            {"Mega jump", "CJPHONEHOME", "3"},
+            {"High jump", "KANGAROO", "3"},
+            {"Infinite lung capacity", "MANFROMATLANTIS", "3"},
+            {"Parachute", "LETSGOBASEJUMPING", "3"},
+            {"Jetpack", "ROCKETMAN", "3"},
+            {"Drive-by anywhere", "IWANNADRIVEBY", "3"},
+            // World & weather
+            {"Sunny weather", "PLEASANTLYWARM", "4"},
+            {"Extra sunny weather", "TOODAMNHOT", "4"},
+            {"Cloudy weather", "DULLDULLDAY", "4"},
+            {"Rainy weather", "STAYINANDWATCHTV", "4"},
+            {"Foggy weather", "CANTSEEWHEREIMGOING", "4"},
+            {"Fast weather cycle", "TIMEJUSTFLIESBY", "4"},
+            {"Fast time", "SPEEDITUP", "4"},
+            {"Slow time", "SLOWITDOWN", "4"},
+            {"Chaos mode", "ROUGHNEIGHBOURHOOD", "4"},
+            {"Everyone attacks you", "STOPPICKINGONME", "4"},
+            {"Everyone armed", "SURROUNDEDBYNUTTERS", "4"},
+            {"Green lights everywhere", "DONTTRYANDSTOPME", "4"},
+            {"Always midnight", "NIGHTPROWLER", "4"},
+            {"Dusk", "DONTBRINGONTHENIGHT", "4"},
+            {"Storm", "SCOTTISHSUMMER", "4"},
+            {"Sandstorm", "SANDINMYEARS", "4"},
+            {"Riot", "STATEOFEMERGENCY", "4"},
+            {"Funhouse peds", "CRAZYTOWN", "4"},
+            {"Empty streets", "GHOSTTOWN", "4"},
+            // People & cars
+            {"Cars explode", "ALLCARSGOBOOM", "5"},
+            {"Invisible cars", "WHEELSONLYPLEASE", "5"},
+            {"Perfect handling", "STICKLIKEGLUE", "5"},
+            {"Aggressive drivers", "ALLDRIVERSARECRIMINALS", "5"},
+            {"Pink cars", "PINKISTHENEWCOOL", "5"},
+            {"Black cars", "SOLONGASITSBLACK", "5"},
+            {"Flying boats", "FLYINGFISH", "5"},
+            {"Elvis everywhere", "BLUESUEDESHOES", "5"},
+            {"Clown peds", "ATTACKOFTHEVILLAGEPEOPLE", "5"},
+            {"Beach party", "LIFESABEACH", "5"},
+            {"Gang members everywhere", "ONLYHOMIESALLOWED", "5"},
+            {"Rival gangs everywhere", "BETTERSTAYINDOORS", "5"},
+            {"Ninja peds", "NINJATOWN", "5"},
+            {"Love conquers all", "LOVECONQUERSALL", "5"},
+            {"Cheap cars", "EVERYONEISPOOR", "5"},
+            {"Fast cars", "EVERYONEISRICH", "5"},
+            {"Flying cars", "CHITTYCHITTYBANGBANG", "5"},
+            {"Cars die on touch", "TOUCHMYCARYOUDIE", "5"},
+            {"Nitro", "SPEEDFREAK", "5"},
+            {"Bouncy cars", "BUBBLECARS", "5"},
+            {"Countryside invasion", "HICKSVILLE", "5"},
+            {"Recruit anyone (pistol)", "WANNABEINMYGANG", "5"},
+            {"Recruit anyone (AK47)", "NOONECANSTOPUS", "5"},
+            {"Recruit anyone (rockets)", "ROCKETMAYHEM", "5"},
+    };
+
+    private static int cheatCount(int group) {
+        int count = 0;
+        for (String[] cheat : CHEATS) {
+            if (Integer.parseInt(cheat[2]) == group)
+                count++;
+        }
+        return count;
+    }
+
+    private void showCheats() {
+        String[] labels = new String[CHEAT_GROUPS.length];
+        for (int i = 0; i < CHEAT_GROUPS.length; i++)
+            labels[i] = CHEAT_GROUPS[i] + " (" + cheatCount(i) + ")";
+        new AlertDialog.Builder(getContext())
+                .setTitle("Cheats")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        showCheatGroup(which);
+                    }
+                })
+                .setNeutralButton("Type a code", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        showCheatCodeEntry();
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showCheatGroup(final int group) {
+        final List<String[]> items = new ArrayList<String[]>();
+        final List<String> labels = new ArrayList<String>();
+        for (String[] cheat : CHEATS) {
+            if (Integer.parseInt(cheat[2]) == group) {
+                items.add(cheat);
+                labels.add(cheat[0] + "  \u2014  " + cheat[1]);
+            }
+        }
+        new AlertDialog.Builder(getContext())
+                .setTitle(CHEAT_GROUPS[group])
+                .setItems(labels.toArray(new String[labels.size()]),
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                nativeCheat(items.get(which)[1]);
+                            }
+                        })
+                .setNeutralButton("Back", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        showCheats();
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showCheatCodeEntry() {
+        final EditText input = new EditText(getContext());
+        input.setSingleLine(true);
+        input.setHint("INEEDSOMEHELP");
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        new AlertDialog.Builder(getContext())
+                .setTitle("Cheat code")
+                .setMessage("Type a PC San Andreas cheat code, for example INEEDSOMEHELP. "
+                        + "The game types it for you and shows its usual message.")
+                .setView(input)
+                .setPositiveButton("Enter", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        nativeCheat(input.getText().toString());
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private static native void nativePadAxis(int axis, int value);
 
     private static native void nativePadButton(int button, boolean down);
+
+    /** A cheat code, typed into the game as if it came from the keyboard. */
+    private static native void nativeCheat(String code);
 
     /** A tap on the minimap: 0 to 1 across the screen, placed by the game. */
     private static native void nativeRadarTap(float x, float y);
@@ -752,7 +950,9 @@ public class TouchControlsView extends View implements Runnable {
 
     private boolean press(Control c) {
         c.pressed = true;
-        if (c.alwaysKey) {
+        if (c.opensCheats) {
+            showCheats();
+        } else if (c.alwaysKey) {
             SDLActivity.onNativeKeyDown(c.menuKey);
         } else if (frontend) {
             // on the map screen Circle marks the waypoint, as the pad's does there;
@@ -772,6 +972,10 @@ public class TouchControlsView extends View implements Runnable {
     private void release(Control c) {
         if (!c.pressed)
             return;
+        if (c.opensCheats) {
+            c.pressed = false;
+            return;
+        }
         if (c.alwaysKey) {
             SDLActivity.onNativeKeyUp(c.menuKey);
         } else if (frontend) {

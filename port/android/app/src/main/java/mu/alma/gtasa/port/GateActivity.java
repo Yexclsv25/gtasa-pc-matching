@@ -63,7 +63,6 @@ import java.util.Set;
 public class GateActivity extends Activity {
 
     private static final int REQUEST_STORAGE = 1;
-    private static final int REQUEST_IMPORT_SAVES = 2;
     private static final int REQUEST_ADD_MUSIC = 3;
     private static final String DISCORD_URL = "https://discord.gg/q7F2nTwqey";
 
@@ -272,51 +271,6 @@ public class GateActivity extends Activity {
                 12, 0xFF7D878D, false);
         folderNote.setPadding(0, dp(2), 0, dp(4));
         root.addView(folderNote);
-
-        // save files: the game reads and writes them in <game folder>/user, where a file manager can reach them
-        addSection(root, "SAVE FILES");
-        TextView saveNote = text(
-                "Saves live in <game folder>/user as GTASAsf1.b \u2026 GTASAsf8.b, so a downloaded "
-                        + "PC save can be copied there with any file manager. Saves made before this "
-                        + "build are moved over the first time the game starts.",
-                12, 0xFF7D878D, false);
-        saveNote.setPadding(0, 0, 0, dp(6));
-        root.addView(saveNote);
-
-        LinearLayout saveButtons = new LinearLayout(this);
-        saveButtons.setOrientation(LinearLayout.HORIZONTAL);
-        Button saveFolder = new Button(this);
-        saveFolder.setText("Save folder");
-        saveFolder.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showSaveFolder();
-            }
-        });
-        Button importButton = new Button(this);
-        importButton.setText("Import saves");
-        importButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                importSaves();
-            }
-        });
-        Button exportSaves = new Button(this);
-        exportSaves.setText("Export saves");
-        exportSaves.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                exportSaves();
-            }
-        });
-        LinearLayout.LayoutParams saveButtonParams = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        saveButtonParams.setMargins(0, 0, dp(6), 0);
-        saveButtons.addView(saveFolder, saveButtonParams);
-        saveButtons.addView(importButton, saveButtonParams);
-        saveButtons.addView(exportSaves, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        root.addView(saveButtons, matchWrap());
 
         // music: the PC's User Track Player reads <game folder>/user/User Tracks, so this only drops
         // the player's own files there; the game rescans the folder on every start
@@ -809,173 +763,18 @@ public class GateActivity extends Activity {
         }
     }
 
-    // ---- save files ---------------------------------------------------------
+    // ---- folders ------------------------------------------------------------
 
-    /** The game's save folder: <game folder>/user (main.c creates and uses the same one). */
-    private File saveFolder() {
+    /** The user folder: <game folder>/user (main.c creates and uses the same one). */
+    private File userFolder() {
         return new File(currentDir(), "user");
-    }
-
-    private void showSaveFolder() {
-        final String path = saveFolder().getAbsolutePath();
-        new AlertDialog.Builder(this)
-                .setTitle("Save files")
-                .setMessage(path + "\n\n"
-                        + "The game reads GTASAsf1.b \u2026 GTASAsf8.b from this folder when LOAD GAME "
-                        + "opens, and writes your saves here. Copy a PC save into it with any file "
-                        + "manager, or tap Import saves.")
-                .setPositiveButton("Copy path", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        ClipboardManager clipboard =
-                                (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                        clipboard.setPrimaryClip(ClipData.newPlainText("GTA SA Port saves", path));
-                        Toast.makeText(GateActivity.this, "Save folder path copied",
-                                Toast.LENGTH_SHORT).show();
-                    }
-                })
-                .setNeutralButton("Import", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        importSaves();
-                    }
-                })
-                .setNegativeButton("Close", null)
-                .show();
-    }
-
-    private void importSaves() {
-        if (!hasStorageAccess()) {
-            showStorageDialog();
-            return;
-        }
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        try {
-            startActivityForResult(intent, REQUEST_IMPORT_SAVES);
-        } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "No file picker found on this device", Toast.LENGTH_LONG).show();
-        }
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if ((requestCode != REQUEST_IMPORT_SAVES && requestCode != REQUEST_ADD_MUSIC)
-                || resultCode != RESULT_OK || data == null)
-            return;
-        List<Uri> uris = new ArrayList<Uri>();
-        ClipData clip = data.getClipData();
-        if (clip != null) {
-            for (int i = 0; i < clip.getItemCount(); i++)
-                uris.add(clip.getItemAt(i).getUri());
-        } else if (data.getData() != null) {
-            uris.add(data.getData());
-        }
-        if (requestCode == REQUEST_IMPORT_SAVES) {
-            int copied = copySaves(uris);
-            if (copied > 0)
-                Toast.makeText(this, "Imported " + copied + " save" + (copied == 1 ? "" : "s")
-                        + " into " + saveFolder().getAbsolutePath(), Toast.LENGTH_LONG).show();
-        } else {
-            int[] copied = copyMusic(uris);
-            String text = copied[0] == 0 ? "No music added"
-                    : "Added " + copied[0] + " track" + (copied[0] == 1 ? "" : "s");
-            if (copied[1] > 0)
-                text += " \u00b7 skipped " + copied[1] + " file"
-                        + (copied[1] == 1 ? "" : "s") + " (only MP3, OGG and WAV play)";
-            Toast.makeText(this, text, Toast.LENGTH_LONG).show();
-        }
-    }
-
-    /** Copies picked files into the save folder as GTASAsf1.b … GTASAsf8.b. Returns how many were copied. */
-    private int copySaves(List<Uri> uris) {
-        File folder = saveFolder();
-        if (!folder.isDirectory() && !folder.mkdirs()) {
-            Toast.makeText(this, "Could not create " + folder.getAbsolutePath()
-                    + ". Grant storage access.", Toast.LENGTH_LONG).show();
-            return 0;
-        }
-        int copied = 0;
-        for (Uri uri : uris) {
-            String name = displayName(uri);
-            int slot = saveSlot(name);
-            if (slot < 0)
-                slot = firstFreeSlot(folder);
-            if (slot < 0) {
-                Toast.makeText(this, "All eight save slots are full. Delete one first.",
-                        Toast.LENGTH_LONG).show();
-                break;
-            }
-            File target = new File(folder, "GTASAsf" + slot + ".b");
-            InputStream in = null;
-            OutputStream out = null;
-            try {
-                in = getContentResolver().openInputStream(uri);
-                if (in == null)
-                    throw new IOException("no stream");
-                out = new FileOutputStream(target);
-                byte[] buffer = new byte[16384];
-                int count;
-                while ((count = in.read(buffer)) > 0)
-                    out.write(buffer, 0, count);
-                copied++;
-            } catch (IOException e) {
-                Toast.makeText(this, "Could not read " + name + ": " + e.getMessage(),
-                        Toast.LENGTH_LONG).show();
-            } finally {
-                closeQuietly(in);
-                closeQuietly(out);
-            }
-        }
-        return copied;
-    }
-
-    private void exportSaves() {
-        File folder = saveFolder();
-        File outDir = new File(Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS), "GTA-SA-Port/saves");
-        if (!outDir.isDirectory() && !outDir.mkdirs()) {
-            Toast.makeText(this, "Could not create " + outDir.getAbsolutePath(),
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        File[] files = folder.listFiles();
-        int copied = 0;
-        if (files != null) {
-            for (File file : files) {
-                if (!file.isFile() || saveSlot(file.getName()) < 0)
-                    continue;
-                InputStream in = null;
-                OutputStream out = null;
-                try {
-                    in = new FileInputStream(file);
-                    out = new FileOutputStream(new File(outDir, file.getName()));
-                    byte[] buffer = new byte[16384];
-                    int count;
-                    while ((count = in.read(buffer)) > 0)
-                        out.write(buffer, 0, count);
-                    copied++;
-                } catch (IOException e) {
-                    // one unreadable save must not stop the rest
-                } finally {
-                    closeQuietly(in);
-                    closeQuietly(out);
-                }
-            }
-        }
-        Toast.makeText(this, copied == 0 ? "No saves to export yet"
-                : "Exported " + copied + " save" + (copied == 1 ? "" : "s") + " to "
-                        + outDir.getAbsolutePath(), Toast.LENGTH_LONG).show();
     }
 
     // ---- music (the PC's User Track Player) ---------------------------------
 
     /** The player's music folder: <game folder>/user/User Tracks (InitUserDirectories makes it too). */
     private File musicFolder() {
-        return new File(saveFolder(), "User Tracks");
+        return new File(userFolder(), "User Tracks");
     }
 
     private void addMusic() {
@@ -1017,6 +816,28 @@ public class GateActivity extends Activity {
                 })
                 .setNegativeButton("Close", null)
                 .show();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_ADD_MUSIC || resultCode != RESULT_OK || data == null)
+            return;
+        List<Uri> uris = new ArrayList<Uri>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++)
+                uris.add(clip.getItemAt(i).getUri());
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        int[] copied = copyMusic(uris);
+        String text = copied[0] == 0 ? "No music added"
+                : "Added " + copied[0] + " track" + (copied[0] == 1 ? "" : "s");
+        if (copied[1] > 0)
+            text += " \u00b7 skipped " + copied[1] + " file"
+                    + (copied[1] == 1 ? "" : "s") + " (only MP3, OGG and WAV play)";
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
     /** Copies picked audio files into User Tracks: {added, skipped}. */
@@ -1087,30 +908,6 @@ public class GateActivity extends Activity {
                 return target;
         }
         return new File(folder, base + " (new)" + extension);
-    }
-
-    /** GTASAsfN.b (any case) -> N, though GTASA's own are 1…8; -1 for anything else. */
-    private static int saveSlot(String name) {
-        if (name == null)
-            return -1;
-        String lower = name.toLowerCase(java.util.Locale.US);
-        if (!lower.startsWith("gtasasf") || !lower.endsWith(".b"))
-            return -1;
-        String digits = lower.substring(7, lower.length() - 2);
-        if (digits.length() != 1)
-            return -1;
-        char digit = digits.charAt(0);
-        if (digit < '1' || digit > '8')
-            return -1;
-        return digit - '0';
-    }
-
-    private static int firstFreeSlot(File folder) {
-        for (int slot = 1; slot <= 8; slot++) {
-            if (!new File(folder, "GTASAsf" + slot + ".b").exists())
-                return slot;
-        }
-        return -1;
     }
 
     private String displayName(Uri uri) {

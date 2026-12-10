@@ -30,7 +30,7 @@
 /* Bumped with build.gradle's versionName: the launcher shows the same string, so a
  * report can tell a new build from an old one at a glance. */
 #ifndef PORT_VERSION
-#define PORT_VERSION "1.0.6-dbg2"
+#define PORT_VERSION "1.0.6"
 #endif
 
 /* The folder the player copies the PC game into (GateActivity checks it too). */
@@ -58,6 +58,9 @@ extern void PortRadarTap(float x, float y);
 extern void PortMissionRetry(void);
 extern void PortMissionSkip(void);
 extern void PortMissionDismissPrompt(void);
+
+/* The cheat panel (src/Game/Control/cheat.cpp): a PC cheat code the game types for you. */
+extern void PortCheatRequest(const char *code);
 
 JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeSetPaused(JNIEnv *env, jclass clazz, jboolean paused)
 {
@@ -116,6 +119,20 @@ JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_TouchControlsView_nativePadButton
     (void)env;
     (void)clazz;
     PortVirtualPadButton((int)button, down ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_TouchControlsView_nativeCheat(JNIEnv *env, jclass clazz, jstring code)
+{
+    const char *text;
+
+    (void)clazz;
+    if (!code)
+        return;
+    text = (*env)->GetStringUTFChars(env, code, NULL);
+    if (text) {
+        PortCheatRequest(text);
+        (*env)->ReleaseStringUTFChars(env, code, text);
+    }
 }
 
 /* ---- the game's stdout/stderr into logcat and a file --------------------- */
