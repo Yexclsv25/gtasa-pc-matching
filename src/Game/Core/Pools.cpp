@@ -18,6 +18,22 @@
 #include "../Task/TaskAllocator/taskallocator.h"
 #include "../Weapons/ProjectileInfo.h"
 
+#if defined(GTA_PORT)
+// port/linux/platform/limits.cpp: the experimental limit adjuster's pool
+// sizes. It is initialised before CPools::Initialise. Without it, or with no
+// config, these return the NUM_ defaults above.
+extern "C" int PortLimitPedPool(void);
+extern "C" int PortLimitVehiclePool(void);
+extern "C" int PortLimitObjectPool(void);
+#define POOL_SIZE_PEDS PortLimitPedPool()
+#define POOL_SIZE_VEHICLES PortLimitVehiclePool()
+#define POOL_SIZE_OBJECTS PortLimitObjectPool()
+#else
+#define POOL_SIZE_PEDS NUM_PEDS
+#define POOL_SIZE_VEHICLES NUM_VEHICLES
+#define POOL_SIZE_OBJECTS NUM_OBJECTS
+#endif
+
 // The original's .bss (b74484-b744c8) has these in this order, Android's: cl lays out globals with an initialiser
 // after the others, in definition order (docs/decompiling.md, "The order of a file's .bss"), where without one
 // Pools.h's inlines, which read them all, would decide it. Android has none on them; the `= NULL`s stand for what the
@@ -47,10 +63,10 @@ void CPools::Initialise()
     ms_pPtrNodeSingleLinkPool = new CPtrNodeSingleLinkPool(NUM_PTRNODE_SINGLES, "PtrNode Single");
     ms_pPtrNodeDoubleLinkPool = new CPtrNodeDoubleLinkPool(NUM_PTRNODE_DOUBLES, "PtrNode Double");
     ms_pEntryInfoNodePool = new CEntryInfoNodePool(NUM_ENTRYINFONODES, "EntryInfoNode");
-    ms_pPedPool = new CPedPool(NUM_PEDS, "Peds");
-    ms_pVehiclePool = new CVehiclePool(NUM_VEHICLES, "Vehicles");
+    ms_pPedPool = new CPedPool(POOL_SIZE_PEDS, "Peds");
+    ms_pVehiclePool = new CVehiclePool(POOL_SIZE_VEHICLES, "Vehicles");
     ms_pBuildingPool = new CBuildingPool(NUM_BUILDINGS, "Buildings");
-    ms_pObjectPool = new CObjectPool(NUM_OBJECTS, "Objects");
+    ms_pObjectPool = new CObjectPool(POOL_SIZE_OBJECTS, "Objects");
     ms_pDummyPool = new CDummyPool(NUM_DUMMIES, "Dummys");
     ms_pColModelPool = new CColModelPool(NUM_COLMODELS, "ColModel");
     ms_pTaskPool = new CTaskPool(NUM_TASKS, "Task");
@@ -59,7 +75,7 @@ void CPools::Initialise()
     ms_pPatrolRoutePool = new CPatrolRoutePool(NUM_PATROLROUTES, "PatrolRoute");
     ms_pNodeRoutePool = new CNodeRoutePool(NUM_NODEROUTES, "NodeRoute");
     ms_pTaskAllocatorPool = new CTaskAllocatorPool(NUM_TASKALLOCATORS, "TaskAllocator");
-    ms_pPedIntelligencePool = new CPedIntelligencePool(NUM_PEDINTELLIGENCES, "PedIntelligence");
+    ms_pPedIntelligencePool = new CPedIntelligencePool(POOL_SIZE_PEDS, "PedIntelligence");
     ms_pPedAttractorPool = new CPedAttractorPool(NUM_PEDATTRACTORS, "PedAttractors");
 }
 

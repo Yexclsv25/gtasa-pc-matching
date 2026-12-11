@@ -182,6 +182,8 @@ set(PLATFORM_SOURCES
     ${PORT_LINUX}/platform/hang_watchdog.cpp
     ${PORT_LINUX}/platform/modloader.cpp
     ${PORT_LINUX}/platform/asi_loader.cpp
+    ${PORT_LINUX}/platform/cleo.cpp
+    ${PORT_LINUX}/platform/limits.cpp
     ${PORT_LINUX}/platform/mission_tools.cpp
     ${PORT_LINUX}/platform/coop.cpp
     ${PORT_LINUX}/platform/shadow_quality.cpp

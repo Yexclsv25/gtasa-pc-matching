@@ -2,6 +2,11 @@
 #include "../Core/Camera.h"
 #include "script.h"
 #include "commands.h"
+#if defined(GTA_PORT)
+// port/linux/platform/cleo.cpp: the experimental CLEO .cs scripts, which own
+// commands from 0x0A8C up. Normal scripts stop below that word.
+extern "C" signed char PortCleoProcessOpcode(CRunningScript *script, int command);
+#endif
 #include "../Animation/CutsceneMgr.h"
 #include "../Audio/AudioEngine.h"
 #include "carctrl.h"
@@ -3916,6 +3921,13 @@ Int8 CRunningScript::ProcessOneCommand()
     CurrentCommand = CTheScripts::ReadInt16FromScript(PCPointer);
     NotForLatestExpression = (CurrentCommand & COMMAND_NOT_FLAG) ? TRUE : FALSE;
     CurrentCommand &= COMMAND_ID_MASK;
+
+#if defined(GTA_PORT)
+    // CLEO's commands start at 0x0A8C. The game's dispatch table has no entry
+    // for them, so they must be taken before it is indexed.
+    if (CurrentCommand >= 0x0A8C)
+        return (Int8)PortCleoProcessOpcode(this, CurrentCommand);
+#endif
 
     fn = processCommandFuncs[CurrentCommand / NUM_COMMANDS_PER_PROCESS_FUNCTION];
     return (this->*fn)(CurrentCommand);

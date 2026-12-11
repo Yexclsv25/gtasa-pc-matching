@@ -170,8 +170,8 @@ Int32 aStoredNumGang[NUM_GANGS];
 // real name unknown: kept by CReplay::StoreStuffInMem for RestoreStuffFromMem (was unk_97fa6c)
 // real name unknown: kept by CReplay::StoreStuffInMem for RestoreStuffFromMem (was unk_97fa68)
 Int32 StoredNumDealers, StoredTotalCarPassengerPeds, StoredTotalCivPeds, StoredTotalGangPeds, StoredTotalPeds, StoredTotalMissionPeds;
-int32 CReplay::m_PedPoolConversion[NUM_PEDS];
-int32 CReplay::m_VehiclePoolConversion[NUM_VEHICLES];
+int32 CReplay::m_PedPoolConversion[NUM_PEDS_MAX];
+int32 CReplay::m_VehiclePoolConversion[NUM_VEHICLES_MAX];
 // real name unknown: nothing refers to it: a placeholder for what the original has there (was unk_97f67c)
 uint32 nUnused97F67C;
 // real name unknown: named from its use: what the replay camera looks at (was unk_97f678)

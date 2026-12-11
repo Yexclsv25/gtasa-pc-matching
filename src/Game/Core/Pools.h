@@ -48,6 +48,14 @@ class CVehicle;
 #define NUM_PEDINTELLIGENCES NUM_PEDS  // real name unknown: one per ped
 #define NUM_PEDATTRACTORS 64  // real name unknown
 
+// The experimental limit adjuster's ceilings (port/linux/platform/limits.cpp).
+// The pools are still created with the NUM_ values above unless the adjuster's
+// config raises them, but the arrays indexed by a pool slot are sized for the
+// highest the adjuster will go.
+#define NUM_PEDS_MAX 240
+#define NUM_VEHICLES_MAX 200
+#define NUM_OBJECTS_MAX 700
+
 // The slots sized by hand, in bytes: each is its pool's largest class's size (Pools.cpp checks them under GTA_PORT).
 // Real names unknown: libGTASA's DWARF has only the char arrays
 #if !defined(__aarch64__) && !defined(_WIN64) && !defined(__LP64__)

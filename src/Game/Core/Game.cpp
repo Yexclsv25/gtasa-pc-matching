@@ -17,6 +17,7 @@
 #if defined(GTA_PORT)
 extern "C" void PortMissionTick(void);  // port/linux/platform/mission_tools.cpp
 extern "C" void PortCoopTick(void);     // port/linux/platform/coop.cpp (private LAN co-op, off by default)
+extern "C" void PortCleoTick(void);     // port/linux/platform/cleo.cpp (experimental .cs scripts)
 #if defined(__ANDROID__)
 extern "C" void PortRadarTick(void);  // port/linux/platform/osw_linux.cpp (the minimap tap)
 #endif
@@ -659,6 +660,9 @@ void CGame::Process()
         // network transform is the one drawn this frame. It does nothing unless
         // the launcher asked for host/join.
         PortCoopTick();
+
+        // Experimental CLEO .cs scripts, after the world has moved this frame.
+        PortCleoTick();
 #endif
 
         // ME (#3296): libGTASA's eOldMode, eMode, TotalCarsOnMap, bCpraceActive and bHeist4Active are mobile's traffic

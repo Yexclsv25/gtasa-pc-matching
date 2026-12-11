@@ -441,8 +441,8 @@ public:
     static CAddressInReplayBuffer Record;
     static uint8 Buffers[REPLAY_NUM_BUFFERS][REPLAY_BUFFER_SIZE];
     static CPlayerInfo PlayerInfo;
-    static int32 m_PedPoolConversion[NUM_PEDS];
-    static int32 m_VehiclePoolConversion[NUM_VEHICLES];
+    static int32 m_PedPoolConversion[NUM_PEDS_MAX];
+    static int32 m_VehiclePoolConversion[NUM_VEHICLES_MAX];
 
     static void Init();
     static void DisableReplays();

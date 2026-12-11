@@ -10,7 +10,9 @@
 // osw.cpp's own code, on platform/dinput_port.cpp's DirectInput (the window layer's mouse and pads).
 #include "platform.h"
 #include "asi_loader.h"
+#include "cleo.h"
 #include "coop.h"
+#include "limits.h"
 #include "modloader.h"
 
 #include <windows.h>
@@ -2042,11 +2044,16 @@ int main(int argc, char **argv)
     if (!PortSelectDataDirectory(&argc, argv))
         return 1;
 
-    // The Android build is unmodded: the modloader is not initialised, so nothing
-    // in GTA-SA/modloader/ can replace a game file. The desktop builds keep it.
-#if !defined(__ANDROID__)
+    // The experimental limit adjuster (platform/limits.cpp): its pool sizes are
+    // read before CPools::Initialise and its streaming memory before CStreaming's.
+    PortLimitsInitialise();
+
+    // The modloader is part of every build now: with an empty GTA-SA/modloader/
+    // it changes nothing, and with files in it, it replaces game files and
+    // installs IMG archives. The experimental CLEO layer scans the same folder
+    // (and CLEO/) for .cs scripts.
     PortModLoaderInitialise();
-#endif
+    PortCleoInitialise();
     // the player's arm64 plugins, from the folders and global.ini rules of
     // Ultimate ASI Loader (platform/asi_loader.cpp): after the modloader, before
     // the game opens anything
