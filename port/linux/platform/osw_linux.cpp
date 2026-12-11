@@ -10,6 +10,8 @@
 // osw.cpp's own code, on platform/dinput_port.cpp's DirectInput (the window layer's mouse and pads).
 #include "platform.h"
 #include "asi_loader.h"
+#include "coop.h"
+#include "modloader.h"
 
 #include <windows.h>
 #include <d3d9.h>
@@ -2026,6 +2028,10 @@ int main(int argc, char **argv)
     // Ultimate ASI Loader (platform/asi_loader.cpp): after the modloader, before
     // the game opens anything
     PortAsiLoaderInitialise();
+
+    // The private LAN co-op (platform/coop.cpp): reads the launcher's coop
+    // settings and opens its socket. Off unless the launcher asked for it.
+    PortCoopInitialise();
 
     {
         // on a stack of its own, as a crash may be the stack's

@@ -7,11 +7,14 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.app.AlertDialog;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
 
@@ -26,6 +29,8 @@ public class GameActivity extends SDLActivity {
 
     private TouchControlsView controls;
     private TextView fpsView;
+    private TextView coopHud;
+    private AlertDialog coopChatDialog;
     private AlertDialog missionDialog;
     private boolean missionDialogAnswered;
 
@@ -42,6 +47,23 @@ public class GameActivity extends SDLActivity {
                 }
             }
             fpsHandler.postDelayed(this, 1000);
+        }
+    };
+
+    private final Handler coopHandler = new Handler(Looper.getMainLooper());
+    private final Runnable coopPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (coopHud != null) {
+                String text = nativeCoopHud();
+                if (text == null)
+                    text = "";
+                if (!text.contentEquals(coopHud.getText()))
+                    coopHud.setText(text);
+                coopHud.setVisibility(text.length() == 0 ? android.view.View.GONE
+                        : android.view.View.VISIBLE);
+            }
+            coopHandler.postDelayed(this, 400);
         }
     };
 
@@ -89,6 +111,90 @@ public class GameActivity extends SDLActivity {
             fpsView.setGravity(Gravity.START);
             mLayout.addView(fpsView, params);
         }
+
+        // The private co-op's status and chat. The launcher's coop mode decides
+        // whether it is there at all; the game itself reports through
+        // PortCoopHud (platform/coop.cpp), polled while it runs.
+        if (mLayout != null && !"off".equals(prefs.getString(LauncherSettings.KEY_COOP_MODE,
+                LauncherSettings.DEFAULT_COOP_MODE)))
+            buildCoopOverlay();
+    }
+
+    private void buildCoopOverlay() {
+        float density = getResources().getDisplayMetrics().density;
+
+        coopHud = new TextView(this);
+        coopHud.setText("");
+        coopHud.setTextColor(0xFFF3D27A);
+        coopHud.setTextSize(11);
+        coopHud.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        coopHud.setShadowLayer(2f, 0f, 0f, Color.BLACK);
+        coopHud.setPadding((int) (7 * density), (int) (3 * density),
+                (int) (7 * density), (int) (3 * density));
+        coopHud.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.52f));
+        GradientDrawable hudBackground = new GradientDrawable();
+        hudBackground.setColor(0x99101418);
+        hudBackground.setCornerRadius(5 * density);
+        hudBackground.setStroke((int) Math.max(1, density), 0x66F3D27A);
+        coopHud.setBackground(hudBackground);
+        RelativeLayout.LayoutParams hudParams = new RelativeLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hudParams.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        hudParams.addRule(RelativeLayout.ALIGN_PARENT_LEFT);
+        hudParams.leftMargin = (int) (8 * density);
+        hudParams.topMargin = (int) (40 * density);
+        coopHud.setVisibility(android.view.View.GONE);
+        mLayout.addView(coopHud, hudParams);
+
+        Button chat = new Button(this);
+        chat.setText("CHAT");
+        chat.setTextSize(11);
+        chat.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        chat.setTextColor(0xFFF3D27A);
+        chat.setPadding((int) (10 * density), 0, (int) (10 * density), 0);
+        chat.setMinWidth(0);
+        chat.setMinimumWidth(0);
+        GradientDrawable chatBackground = new GradientDrawable();
+        chatBackground.setColor(0x99101418);
+        chatBackground.setCornerRadius(5 * density);
+        chatBackground.setStroke((int) Math.max(1, density), 0x66F3D27A);
+        chat.setBackground(chatBackground);
+        chat.setOnClickListener(v -> showCoopChat());
+        RelativeLayout.LayoutParams chatParams = new RelativeLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, (int) (30 * density));
+        chatParams.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        chatParams.addRule(RelativeLayout.CENTER_HORIZONTAL);
+        chatParams.topMargin = (int) (4 * density);
+        mLayout.addView(chat, chatParams);
+    }
+
+    private void showCoopChat() {
+        if (coopChatDialog != null || isFinishing() || isDestroyed())
+            return;
+
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("Message");
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        int padding = (int) (14 * getResources().getDisplayMetrics().density);
+        input.setPadding(padding, padding, padding, padding);
+
+        coopChatDialog = new AlertDialog.Builder(this)
+                .setTitle("Co-op chat")
+                .setView(input)
+                .setPositiveButton("Send", (dialog, which) -> {
+                    String text = input.getText().toString().trim();
+                    if (!text.isEmpty())
+                        nativeCoopChat(text);
+                })
+                .setNegativeButton("Cancel", null)
+                .create();
+        coopChatDialog.setOnDismissListener(dialog -> coopChatDialog = null);
+        coopChatDialog.show();
+        input.requestFocus();
+        if (coopChatDialog.getWindow() != null)
+            coopChatDialog.getWindow().setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
     }
 
     @Override
@@ -100,6 +206,11 @@ public class GameActivity extends SDLActivity {
         // still bound to the destroyed surface is what made the game come back black.
         nativeSetPaused(true);
         fpsHandler.removeCallbacks(fpsTick);
+        coopHandler.removeCallbacks(coopPoll);
+        if (coopChatDialog != null) {
+            coopChatDialog.dismiss();
+            coopChatDialog = null;
+        }
         super.onPause();
     }
 
@@ -111,11 +222,16 @@ public class GameActivity extends SDLActivity {
             fpsHandler.removeCallbacks(fpsTick);
             fpsHandler.postDelayed(fpsTick, 1000);
         }
+        if (coopHud != null) {
+            coopHandler.removeCallbacks(coopPoll);
+            coopHandler.postDelayed(coopPoll, 400);
+        }
     }
 
     @Override
     protected void onDestroy() {
         fpsHandler.removeCallbacks(fpsTick);
+        coopHandler.removeCallbacks(coopPoll);
         super.onDestroy();
     }
 
@@ -200,6 +316,10 @@ public class GameActivity extends SDLActivity {
     private static native void nativeMissionSkip();
 
     private static native void nativeMissionDismiss();
+
+    private static native String nativeCoopHud();
+
+    private static native void nativeCoopChat(String text);
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {

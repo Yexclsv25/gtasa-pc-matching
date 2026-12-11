@@ -17,9 +17,16 @@ final class LauncherSettings {
     static final String KEY_LOOK_INVERT_X = "look_invert_x";
     static final String KEY_LOOK_INVERT_Y = "look_invert_y";
     static final String KEY_SHADOWS = "shadows";
+    static final String KEY_COOP_MODE = "coop_mode";
+    static final String KEY_COOP_NAME = "coop_name";
+    static final String KEY_COOP_ADDR = "coop_addr";
+    static final String KEY_COOP_PORT = "coop_port";
 
     static final String DEFAULT_DIR = "/storage/emulated/0/GTA-SA";
     static final String DEFAULT_SHADOWS = "low";
+    static final String DEFAULT_COOP_MODE = "off";
+    static final String DEFAULT_COOP_NAME = "Player";
+    static final int DEFAULT_COOP_PORT = 7777;
     static final String RENDERER = "gles2";
 
     private LauncherSettings() {
