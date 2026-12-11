@@ -73,7 +73,7 @@ const int COOP_NAME_LENGTH = 24;
 const int COOP_CHAT_LENGTH = 96;
 const int COOP_PORT_RETRIES = 4; // HELLO lines queued by the UI wait for the game thread
 
-const uint32 COOP_STATE_INTERVAL = 50;   // 20 Hz, milliseconds
+const uint32 COOP_STATE_INTERVAL = 33;   // 30 Hz, milliseconds
 const uint32 COOP_HELLO_INTERVAL = 1500; // until the host answers
 const uint32 COOP_TIMEOUT = 6000;        // no packet at all: the peer is gone
 const uint32 COOP_CHAT_LIFETIME = 12000; // a chat line stays in the overlay this long
@@ -81,7 +81,10 @@ const int COOP_CHAT_LINES = 4;           // ...and only the newest few fit
 const int COOP_HUD_SIZE = 1400;
 
 const float COOP_SNAP_DISTANCE = 45.0f; // a bigger jump is a respawn, not movement
-const float COOP_INTERPOLATION = 12.0f; // per second, roughly a 80 ms lag
+const float COOP_INTERPOLATION = 14.0f; // per second, roughly a 70 ms lag
+const float COOP_EXTRAPOLATE_MAX = 0.12f; // seconds past the newest packet the ghost may be predicted
+const float COOP_MAX_SPEED = 90.0f;       // metres per second, ignores a teleport's derived speed
+const float COOP_MAX_TURN = 6.0f;         // radians per second, same for a respawn's heading snap
 const float COOP_PI = 3.14159265f;
 const float COOP_TWO_PI = 6.28318531f;
 
@@ -215,16 +218,23 @@ struct RemoteState
     bool valid;
     uint8 flags;
     uint32 sequence;
+    uint32 time; // when the newest accepted packet arrived, for the prediction
     float health;
     float armour;
     float px, py, pz;
     float vx, vy, vz;
     float heading;
+    // Movement measured from consecutive packets, in metres and radians per
+    // second, smoothed so one late packet does not jerk the prediction.
+    float velx, vely;
+    float headingRate;
     uint8 moveState;
     uint16 vehicleModel;
     float vpx, vpy, vpz;
     float vvx, vvy, vvz;
     float vheading;
+    float vvelx, vvely;
+    float vheadingRate;
 };
 
 struct Visual
@@ -234,6 +244,7 @@ struct Visual
     uint16 vehicleModel;
     bool vehicleWaiting;
     bool initialised;
+    bool inVehicle;
     uint8 moveState;
     float animSpeed; // metres per second, smoothed: picks the ghost's animation
     CVector pedPos;
@@ -258,7 +269,6 @@ char s_peerName[COOP_NAME_LENGTH];
 char s_localAddress[64];
 char s_altAddress[64];
 char s_status[192];
-char s_animDebug[96]; // temporary: what the ghost's animation is doing, shown in the HUD
 uint32 s_lastSend = 0;
 uint32 s_lastHello = 0;
 uint32 s_lastReceive = 0;
@@ -336,9 +346,6 @@ void BuildHud(uint32 now)
         used = 0;
     if (used > (int)sizeof(text) - 1)
         used = sizeof(text) - 1;
-
-    if (s_animDebug[0])
-        used += snprintf(text + used, sizeof(text) - used, "\n%s", s_animDebug);
 
     for (i = 0; i < s_chatCount; i++) {
         int index = (s_chatCount - 1 - i + COOP_CHAT_LINES) % COOP_CHAT_LINES;
@@ -953,7 +960,7 @@ void DespawnVisual()
     s_visual.initialised = false;
     s_visual.moveState = 255;
     s_visual.animSpeed = 0.0f;
-    s_animDebug[0] = 0;
+    s_visual.inVehicle = false;
 }
 
 bool SpawnPed()
@@ -1047,9 +1054,13 @@ void ApplyVisual(uint32 now)
     CVector pedTarget;
     CVector vehicleTarget;
     CVector previousPedPos;
+    float pedHeadingTarget;
+    float vehicleHeadingTarget;
+    float ahead;
     float dt;
     float factor;
     float speed;
+    uint32 age;
     bool snap;
 
     if (!s_connected || !s_remote.valid) {
@@ -1065,8 +1076,28 @@ void ApplyVisual(uint32 now)
         return;
 
     inVehicle = (s_remote.flags & COOP_STATE_IN_VEHICLE) != 0;
-    pedTarget = CVector(s_remote.px, s_remote.py, s_remote.pz);
-    vehicleTarget = CVector(s_remote.vpx, s_remote.vpy, s_remote.vpz);
+    if (inVehicle != s_visual.inVehicle) {
+        // Entering or leaving a car changes what the movement means: the car's
+        // speed must not become the pedestrian's first step.
+        s_visual.inVehicle = inVehicle;
+        s_visual.animSpeed = 0.0f;
+    }
+
+    // Predict where the other player is now from the newest packet and the
+    // speed it was moving at. At 30 Hz that is only a few centimetres, and it
+    // keeps the ghost moving evenly when a packet is late or lost.
+    age = s_remote.time != 0 ? now - s_remote.time : 0;
+    ahead = age / 1000.0f;
+    if (ahead < 0.0f)
+        ahead = 0.0f;
+    if (ahead > COOP_EXTRAPOLATE_MAX)
+        ahead = COOP_EXTRAPOLATE_MAX;
+
+    pedTarget = CVector(s_remote.px + s_remote.velx * ahead, s_remote.py + s_remote.vely * ahead, s_remote.pz);
+    vehicleTarget =
+        CVector(s_remote.vpx + s_remote.vvelx * ahead, s_remote.vpy + s_remote.vvely * ahead, s_remote.vpz);
+    pedHeadingTarget = s_remote.heading + s_remote.headingRate * ahead;
+    vehicleHeadingTarget = s_remote.vheading + s_remote.vheadingRate * ahead;
 
     dt = (now - s_lastTick) / 1000.0f;
     if (dt < 0.0f || dt > 0.25f)
@@ -1084,16 +1115,16 @@ void ApplyVisual(uint32 now)
     previousPedPos = s_visual.pedPos;
     if (snap) {
         s_visual.pedPos = pedTarget;
-        s_visual.pedHeading = s_remote.heading;
+        s_visual.pedHeading = NormaliseAngle(pedHeadingTarget);
         s_visual.vehiclePos = vehicleTarget;
-        s_visual.vehicleHeading = s_remote.vheading;
+        s_visual.vehicleHeading = NormaliseAngle(vehicleHeadingTarget);
         s_visual.initialised = true;
         s_visual.moveState = 255;
     } else {
         MoveTowards(s_visual.pedPos, pedTarget, factor);
         MoveTowards(s_visual.vehiclePos, vehicleTarget, factor);
-        s_visual.pedHeading += NormaliseAngle(s_remote.heading - s_visual.pedHeading) * factor;
-        s_visual.vehicleHeading += NormaliseAngle(s_remote.vheading - s_visual.vehicleHeading) * factor;
+        s_visual.pedHeading += NormaliseAngle(pedHeadingTarget - s_visual.pedHeading) * factor;
+        s_visual.vehicleHeading += NormaliseAngle(vehicleHeadingTarget - s_visual.vehicleHeading) * factor;
     }
 
     // How fast the ghost is actually sliding, smoothed over a few frames. The
@@ -1152,9 +1183,6 @@ void ApplyVisual(uint32 now)
             eMoveState animState;
             AnimationId animId;
             CAnimBlendAssociation *anim;
-            float blendBefore;
-            float timeBefore;
-            uint8 stateBefore;
             int i;
 
             if (s_visual.animSpeed > 5.5f) {
@@ -1178,14 +1206,10 @@ void ApplyVisual(uint32 now)
             // written every frame and the locomotion animation's weight is set
             // directly, after the world's update, which is what this frame
             // draws. Only the four locomotion animations are touched.
-            stateBefore = (uint8)ped->m_eMoveState;
-            anim = RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, (uint32)animId);
-            blendBefore = anim ? anim->GetBlendAmount() : -1.0f;
-            timeBefore = anim ? anim->GetCurrentTime() : -1.0f;
-
             ped->SetMoveState(animState);
             ped->m_eMoveStateAnim = animState;
 
+            anim = RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, (uint32)animId);
             if (anim == NULL)
                 anim = CAnimManager::BlendAnimation((RpClump *)ped->m_pRwObject, ped->m_motionAnimGroup, animId, 4.0f);
             if (anim) {
@@ -1220,14 +1244,6 @@ void ApplyVisual(uint32 now)
             // with a zero time step: the current keyframes are applied to the
             // bones without advancing the animation a second time this frame.
             RpAnimBlendClumpUpdateAnimations((RpClump *)ped->m_pRwObject, 0.0f, true);
-
-            // Temporary, for field reports: anim id, its weight and time as the
-            // world left them, the offscreen flag, the ped state and the speed.
-            snprintf(s_animDebug, sizeof(s_animDebug), "a%d w%.2f t%.2f os%d st%d v%.1f", (int)animId,
-                     blendBefore, timeBefore, (int)(ped->m_nFlags.bOffscreen ? 1 : 0), (int)stateBefore,
-                     s_visual.animSpeed);
-        } else {
-            s_animDebug[0] = 0;
         }
 
         ped->UpdateRwMatrix();
@@ -1409,9 +1425,71 @@ void HandleWelcome(const CoopWelcome &welcome)
 
 void HandleState(const CoopState &packet, uint32 now)
 {
+    bool vehicleChanged;
+    float dt;
+
+    // A packet that overtook a newer one (possible on the relay) must not move
+    // the ghost back: keep the newest pose.
+    if (s_remote.valid && (int32)(packet.sequence - s_remote.sequence) <= 0)
+        return;
+
+    vehicleChanged = s_remote.valid &&
+                     (((packet.flags ^ s_remote.flags) & COOP_STATE_IN_VEHICLE) != 0 ||
+                      packet.vehicleModel != s_remote.vehicleModel);
+
+    if (s_remote.valid && s_remote.time != 0 && !vehicleChanged) {
+        dt = (now - s_remote.time) / 1000.0f;
+        if (dt > 0.005f && dt < 0.5f) {
+            float vx = (packet.px - s_remote.px) / dt;
+            float vy = (packet.py - s_remote.py) / dt;
+            float vvx = (packet.vpx - s_remote.vpx) / dt;
+            float vvy = (packet.vpy - s_remote.vpy) / dt;
+            float headingRate = NormaliseAngle(packet.heading - s_remote.heading) / dt;
+            float vheadingRate = NormaliseAngle(packet.vheading - s_remote.vheading) / dt;
+            float magnitude;
+
+            // A respawn or a warp is not movement: do not predict through it.
+            magnitude = sqrtf(vx * vx + vy * vy);
+            if (magnitude > COOP_MAX_SPEED) {
+                vx = vx / magnitude * COOP_MAX_SPEED;
+                vy = vy / magnitude * COOP_MAX_SPEED;
+            }
+            magnitude = sqrtf(vvx * vvx + vvy * vvy);
+            if (magnitude > COOP_MAX_SPEED) {
+                vvx = vvx / magnitude * COOP_MAX_SPEED;
+                vvy = vvy / magnitude * COOP_MAX_SPEED;
+            }
+            if (headingRate > COOP_MAX_TURN)
+                headingRate = COOP_MAX_TURN;
+            if (headingRate < -COOP_MAX_TURN)
+                headingRate = -COOP_MAX_TURN;
+            if (vheadingRate > COOP_MAX_TURN)
+                vheadingRate = COOP_MAX_TURN;
+            if (vheadingRate < -COOP_MAX_TURN)
+                vheadingRate = -COOP_MAX_TURN;
+
+            // Half new, half old: a 30 Hz measurement is noisy enough that
+            // using it raw makes the ghost shiver between packets.
+            s_remote.velx += (vx - s_remote.velx) * 0.5f;
+            s_remote.vely += (vy - s_remote.vely) * 0.5f;
+            s_remote.vvelx += (vvx - s_remote.vvelx) * 0.5f;
+            s_remote.vvely += (vvy - s_remote.vvely) * 0.5f;
+            s_remote.headingRate += (headingRate - s_remote.headingRate) * 0.5f;
+            s_remote.vheadingRate += (vheadingRate - s_remote.vheadingRate) * 0.5f;
+        }
+    } else {
+        s_remote.velx = 0.0f;
+        s_remote.vely = 0.0f;
+        s_remote.vvelx = 0.0f;
+        s_remote.vvely = 0.0f;
+        s_remote.headingRate = 0.0f;
+        s_remote.vheadingRate = 0.0f;
+    }
+
     s_remote.valid = true;
     s_remote.flags = packet.flags;
     s_remote.sequence = packet.sequence;
+    s_remote.time = now;
     s_remote.health = packet.health;
     s_remote.armour = packet.armour;
     s_remote.px = packet.px;
