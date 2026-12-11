@@ -25,3 +25,8 @@ void PortCleoTick();
 // 0x0A8C. Returns the same value ProcessOneCommand does: 0 continue, 1 stop.
 class CRunningScript;
 extern "C" signed char PortCleoProcessOpcode(CRunningScript *script, int command);
+
+// Nonzero when the script is one of ours. ProcessOneCommand uses it to send
+// the game's jump commands to the CLEO handler too, whose offsets are relative
+// to the script's own bytes rather than to main.scm's ScriptSpace.
+extern "C" int PortCleoIsScript(CRunningScript *script);

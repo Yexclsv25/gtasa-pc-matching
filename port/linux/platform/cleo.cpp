@@ -795,6 +795,54 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
 {
     switch (opcode)
     {
+    case COMMAND_GOTO:
+    {
+        Int32 offset = ParamInt(script);
+        if (!ScriptJump(thread, script, offset))
+        {
+            Log("%s: jump outside the script", thread->name);
+            return false;
+        }
+        return true;
+    }
+    case COMMAND_GOTO_IF_FALSE:
+    case COMMAND_GOTO_IF_TRUE:
+    {
+        Int32 offset = ParamInt(script);
+        bool take = opcode == COMMAND_GOTO_IF_TRUE ? (script->CmpFlag != 0) : (script->CmpFlag == 0);
+        if (take && !ScriptJump(thread, script, offset))
+        {
+            Log("%s: conditional jump outside the script", thread->name);
+            return false;
+        }
+        return true;
+    }
+    case COMMAND_GOSUB:
+    {
+        Int32 offset = ParamInt(script);
+        if (script->StackDepth >= MAX_STACK_DEPTH)
+        {
+            Log("%s: gosub stack overflow", thread->name);
+            return false;
+        }
+        UInt8 *returnAddress = script->PCPointer;
+        if (!ScriptJump(thread, script, offset))
+        {
+            Log("%s: gosub outside the script", thread->name);
+            return false;
+        }
+        script->PCStack[script->StackDepth++] = returnAddress;
+        return true;
+    }
+    case COMMAND_RETURN:
+        if (script->StackDepth == 0)
+        {
+            Log("%s: return without a gosub", thread->name);
+            return false;
+        }
+        script->PCPointer = script->PCStack[--script->StackDepth];
+        return true;
+
     case 0x0A8C:  // write memory: PC address, refused
     case 0x0A8D:  // read memory: PC address, refused
         Log("%s: opcode %04X (PC memory) is not supported; script stopped", thread->name, (unsigned)opcode);
@@ -1519,6 +1567,11 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
 }
 
 }  // namespace
+
+extern "C" int PortCleoIsScript(CRunningScript *script)
+{
+    return ThreadFor(script) != NULL ? 1 : 0;
+}
 
 extern "C" signed char PortCleoProcessOpcode(CRunningScript *script, int command)
 {
