@@ -3,18 +3,17 @@
 // public MQTT broker (a shared room code, no router setup).
 //
 // Each game keeps running its own world. A player sends its own player ped (and
-// the vehicle it drives) to the other phone about 20 times a second, and the
+// the vehicle it drives) to the other phone about 30 times a second, and the
 // other phone shows it as a ghost: a second, ordinary pedestrian with the same
 // CJ model, moved by the received transform, plus a copy of the car when the
-// player is driving. Nothing else is synced in this first version: traffic,
-// pedestrians, police, weather, missions and damage stay local to each phone.
+// player is driving. The clock and weather are matched when a player joins;
+// traffic, pedestrians, police, missions and damage stay local to each phone.
 //
 // Why an ordinary CPed and not CWorld::Players[1].pPed: the game treats a second
 // player slot as split-screen co-op (CGameLogic::IsCoopGameGoingOn, the 2-player
 // mission opcodes, the death check on player 2). Using a mission-created
-// pedestrian leaves all of that alone. The ghost is hidden while its player is
-// in a car and only the car copy is shown; that avoids faking the seated
-// animation, which needs the game's own car-entry task.
+// pedestrian leaves all of that alone. While its player is in a car the ghost is
+// put in the front seat and given the car's own sitting animation.
 //
 // This file is part of the port's platform layer, so it is compiled into the
 // desktop builds too; without coop= in launcher.conf (or the environment) it
@@ -25,6 +24,8 @@
 #include "Animation/AnimManager.h"
 #include "Animation/RpAnimBlend.h"
 #include "Control/carctrl.h"
+#include "Control/script.h"
+#include "Core/Clock.h"
 #include "Core/Pools.h"
 #include "Core/Timer.h"
 #include "Core/World.h"
@@ -38,6 +39,8 @@
 #include "Peds/copped.h"
 #include "Peds/population.h"
 #include "Renderer/Streaming.h"
+#include "Renderer/weather.h"
+#include "Task/TaskCarUtils.h"
 #include "Vehicles/Vehicle.h"
 
 #include <arpa/inet.h>
@@ -66,7 +69,7 @@ namespace
 
 // ---- tuning -----------------------------------------------------------------
 
-const uint8 COOP_PROTOCOL = 1;
+const uint8 COOP_PROTOCOL = 2;
 
 const int COOP_DEFAULT_PORT = 7777;
 const int COOP_NAME_LENGTH = 24;
@@ -75,6 +78,7 @@ const int COOP_PORT_RETRIES = 4; // HELLO lines queued by the UI wait for the ga
 
 const uint32 COOP_STATE_INTERVAL = 33;   // 30 Hz, milliseconds
 const uint32 COOP_HELLO_INTERVAL = 1500; // until the host answers
+const uint32 COOP_PING_INTERVAL = 1000;  // round-trip probe, milliseconds
 const uint32 COOP_TIMEOUT = 6000;        // no packet at all: the peer is gone
 const uint32 COOP_CHAT_LIFETIME = 12000; // a chat line stays in the overlay this long
 const int COOP_CHAT_LINES = 4;           // ...and only the newest few fit
@@ -85,6 +89,7 @@ const float COOP_INTERPOLATION = 14.0f; // per second, roughly a 70 ms lag
 const float COOP_EXTRAPOLATE_MAX = 0.12f; // seconds past the newest packet the ghost may be predicted
 const float COOP_MAX_SPEED = 90.0f;       // metres per second, ignores a teleport's derived speed
 const float COOP_MAX_TURN = 6.0f;         // radians per second, same for a respawn's heading snap
+const float COOP_JOIN_DISTANCE = 250.0f;  // farther than this, a joining player is moved to the host
 const float COOP_PI = 3.14159265f;
 const float COOP_TWO_PI = 6.28318531f;
 
@@ -98,6 +103,8 @@ enum CoopMessage
     COOP_MSG_STATE = 4,
     COOP_MSG_CHAT = 5,
     COOP_MSG_BYE = 6,
+    COOP_MSG_PING = 7,
+    COOP_MSG_PONG = 8,
 };
 
 enum CoopRejectReason
@@ -109,6 +116,12 @@ enum CoopRejectReason
 enum CoopStateFlag
 {
     COOP_STATE_IN_VEHICLE = 1,
+};
+
+enum CoopAction
+{
+    COOP_ACTION_NONE = 0,
+    COOP_ACTION_MELEE = 1,
 };
 
 #pragma pack(push, 1)
@@ -159,6 +172,15 @@ struct CoopChat
     char text[COOP_CHAT_LENGTH];
 };
 
+struct CoopPing
+{
+    uint8 type;
+    uint8 version;
+    uint8 playerId;
+    uint8 reserved;
+    uint32 nonce;
+};
+
 struct CoopState
 {
     uint8 type;
@@ -178,6 +200,16 @@ struct CoopState
     float vpx, vpy, vpz;
     float vvx, vvy, vvz;
     float vheading;
+    // Enough of the world for the joining phone to land in the same session:
+    // the host's clock, weather and the animation the player is playing.
+    uint8 hour;
+    uint8 minute;
+    uint8 day;
+    uint8 weather;
+    uint8 action; // CoopAction
+    uint8 actionGroup;
+    uint16 actionAnim;
+    float actionTime;
 };
 
 #pragma pack(pop)
@@ -190,6 +222,7 @@ union CoopPacket
     CoopReject reject;
     CoopBye bye;
     CoopChat chat;
+    CoopPing ping;
     CoopState state;
     uint8 raw[sizeof(CoopChat) > sizeof(CoopState) ? sizeof(CoopChat) : sizeof(CoopState)];
 };
@@ -235,6 +268,14 @@ struct RemoteState
     float vheading;
     float vvelx, vvely;
     float vheadingRate;
+    uint8 hour;
+    uint8 minute;
+    uint8 day;
+    uint8 weather;
+    uint8 action;
+    uint8 actionGroup;
+    uint16 actionAnim;
+    float actionTime;
 };
 
 struct Visual
@@ -245,6 +286,7 @@ struct Visual
     bool vehicleWaiting;
     bool initialised;
     bool inVehicle;
+    bool carAnimDone;
     uint8 moveState;
     float animSpeed; // metres per second, smoothed: picks the ghost's animation
     CVector pedPos;
@@ -274,6 +316,12 @@ uint32 s_lastHello = 0;
 uint32 s_lastReceive = 0;
 uint32 s_lastTick = 0;
 uint32 s_sequence = 0;
+uint32 s_lastPing = 0;
+uint32 s_pingNonce = 0;
+uint32 s_pingSent = 0;
+uint32 s_rtt = 0;
+bool s_joinPending = false;
+uint32 s_joinDeadline = 0;
 bool s_configFailed = false;
 
 RemoteState s_remote;
@@ -354,6 +402,22 @@ void BuildHud(uint32 now)
         used += snprintf(text + used, sizeof(text) - used, "\n%s", s_chat[index].text);
         if (used >= (int)sizeof(text) - 1)
             break;
+    }
+
+    // The other player's round trip and distance: enough to tell a slow relay
+    // from a game that stutters on its own.
+    if (s_connected && s_remote.valid && s_rtt != 0 && used < (int)sizeof(text) - 1) {
+        CPed *local = CWorld::Players[0].pPed;
+        if (local) {
+            float dx = local->GetPosition().x - s_remote.px;
+            float dy = local->GetPosition().y - s_remote.py;
+            int distance = (int)sqrtf(dx * dx + dy * dy);
+            used += snprintf(text + used, sizeof(text) - used, "\nnet %u ms | %d m", s_rtt, distance);
+        } else {
+            used += snprintf(text + used, sizeof(text) - used, "\nnet %u ms", s_rtt);
+        }
+        if (used < 0)
+            used = 0;
     }
 
     pthread_mutex_lock(&s_lock);
@@ -839,7 +903,7 @@ bool OpenOnline()
     s_mqttResolved = true;
 
     snprintf(s_mqttClientId, sizeof(s_mqttClientId), "gtasa-%08x%04x", (unsigned)rand(), (unsigned)getpid());
-    snprintf(s_mqttTopic, sizeof(s_mqttTopic), "gtasa/coop/v1/%s", s_config.room);
+    snprintf(s_mqttTopic, sizeof(s_mqttTopic), "gtasa/coop/v2/%s", s_config.room);
     CopyText(s_mqttStatus, "connecting", sizeof(s_mqttStatus));
     s_mqttState = MQTT_OFF;
     MqttStart(NowMs());
@@ -943,6 +1007,16 @@ void DespawnPed()
 void DespawnVehicle()
 {
     if (s_visual.vehicle) {
+        CPed *local = CWorld::Players[0].pPed;
+        // Never delete a car with the local player still in it: the freed
+        // vehicle would leave the player pointing at nothing. The door lock
+        // makes this almost impossible, but put them out first if it happens.
+        if (local && local->m_pMyVehicle == s_visual.vehicle) {
+            if (s_visual.vehicle->pDriver == local)
+                s_visual.vehicle->RemoveDriver(false);
+            else
+                s_visual.vehicle->RemovePassenger(local);
+        }
         if (CPools::GetVehiclePool().IsValidPtr(s_visual.vehicle)) {
             CWorld::Remove(s_visual.vehicle);
             delete s_visual.vehicle;
@@ -950,6 +1024,7 @@ void DespawnVehicle()
         s_visual.vehicle = NULL;
     }
     s_visual.vehicleWaiting = false;
+    s_visual.carAnimDone = false;
 }
 
 void DespawnVisual()
@@ -961,6 +1036,7 @@ void DespawnVisual()
     s_visual.moveState = 255;
     s_visual.animSpeed = 0.0f;
     s_visual.inVehicle = false;
+    s_visual.carAnimDone = false;
 }
 
 bool SpawnPed()
@@ -1016,8 +1092,11 @@ bool SpawnVehicle(uint16 model)
     vehicle->m_nVehicleFlags.bCanBeDamaged = false;
     vehicle->m_nVehicleFlags.bEngineOn = true;
     // The local player must not steal the other player's car: it is only a
-    // remote copy and would be dragged around by the network afterwards.
+    // remote copy and would be dragged around by the network afterwards. Both
+    // flags matter: bIsLocked keeps the AI away, the door lock state is what
+    // stops the player's own enter-car task.
     vehicle->m_nVehicleFlags.bIsLocked = true;
+    vehicle->SetCarDoorLocks(CARLOCK_LOCKED);
     vehicle->m_nPhysicalFlags.bNotDamagedByBullets = true;
     vehicle->m_nPhysicalFlags.bNotDamagedByFlames = true;
     vehicle->m_nPhysicalFlags.bNotDamagedByCollisions = true;
@@ -1029,6 +1108,7 @@ bool SpawnVehicle(uint16 model)
     s_visual.vehicle = vehicle;
     s_visual.vehicleModel = model;
     s_visual.vehicleWaiting = false;
+    s_visual.carAnimDone = false;
     return true;
 }
 
@@ -1046,6 +1126,104 @@ void MoveTowards(CVector &current, const CVector &target, float factor)
     current.x += (target.x - current.x) * factor;
     current.y += (target.y - current.y) * factor;
     current.z += (target.z - current.z) * factor;
+}
+
+// The animation an ordinary driver of this car plays. Mirrors the choice the
+// game's own CCarEnterExit::AddInCarAnim makes for a driver.
+void DriverAnimation(CVehicle *vehicle, AssocGroupId &group, AnimationId &animId)
+{
+    group = ANIM_STD_PED;
+    animId = ANIM_STD_CAR_SIT;
+
+    if (vehicle->GetRideAnimData()) {
+        group = vehicle->GetRideAnimData()->m_animGroup;
+        animId = ANIM_BIKE_RIDE;
+    } else if (vehicle->GetBaseVehicleType() == VEHICLE_TYPE_BOAT) {
+        if (vehicle->pHandling->mFlags & MF_SIT_IN_BOAT)
+            animId = ANIM_STD_CAR_SIT;
+        else
+            animId = ANIM_STD_BOAT_DRIVE;
+    } else if (vehicle->m_nVehicleFlags.bLowVehicle) {
+        animId = ANIM_STD_CAR_SIT_LO;
+    }
+}
+
+bool AnimationGroupLoaded(int group)
+{
+    CAnimBlock *block;
+
+    if (group < 0 || group >= NUM_ANIM_ASSOC_DEFINITIONS)
+        return false;
+    block = CAnimManager::GetAnimationBlock(CAnimManager::GetAnimBlockName((AssocGroupId)group));
+    return block != NULL && block->m_loaded;
+}
+
+// Pose the ghost with one full-body animation, right now, after the world has
+// processed it. Everything else non-partial is switched off, so the game's own
+// "stand still" animation cannot win the blend.
+void ForceAnimation(CPed *ped, AssocGroupId group, AnimationId animId, float time, float speed)
+{
+    RpClump *clump;
+    CAnimBlendAssociation *anim = NULL;
+    CAnimBlendAssociation *other;
+
+    if (ped == NULL || ped->m_pRwObject == NULL)
+        return;
+    clump = (RpClump *)ped->m_pRwObject;
+
+    other = RpAnimBlendClumpGetFirstAssociation(clump);
+    while (other) {
+        if (other->GetAnimId() == (int)animId && other->GetAnimGrp() == (int)group)
+            anim = other;
+        other = RpAnimBlendGetNextAssociation(other);
+    }
+    if (anim == NULL)
+        anim = CAnimManager::BlendAnimation(clump, group, animId, 1000.0f);
+    if (anim == NULL)
+        return;
+
+    anim->SetFlag(ABA_FLAG_ISPLAYING);
+    anim->SetBlend(1.0f, 0.0f);
+    anim->SetSpeed(speed);
+    // The sender's playback position is the truth; only correct a real drift,
+    // so the animation keeps running smoothly between packets.
+    if (time >= 0.0f && fabsf(anim->GetCurrentTime() - time) > 0.12f)
+        anim->SetCurrentTime(time);
+
+    other = RpAnimBlendClumpGetFirstAssociation(clump);
+    while (other) {
+        if (other != anim && !other->IsFlagSet(ABA_FLAG_ISPARTIAL))
+            other->SetBlend(0.0f, 0.0f);
+        other = RpAnimBlendGetNextAssociation(other);
+    }
+
+    // CWorld::Process poses every ped before it runs ProcessControl, so an
+    // animation chosen above would only reach the skeleton on the next frame.
+    // A zero time step applies the current keyframes without advancing them.
+    RpAnimBlendClumpUpdateAnimations(clump, 0.0f, true);
+}
+
+void PlayMeleeAnimation(CPed *ped, uint8 packetGroup, uint16 packetAnim, float time)
+{
+    int group = packetGroup;
+    AnimationId animId = (AnimationId)packetAnim;
+
+    if (animId < ANIM_MELEE_ATTACK_1 || animId > ANIM_MELEE_IDLE)
+        return;
+
+    // A trained fighting style is a separate animation block. If the receiving
+    // phone has not streamed it, play the same move from the default style
+    // instead (the animation ids are shared by all melee groups).
+    if (group < ANIM_MELEE_UNARMED_1 || group > ANIM_MELEE_KICK_STD)
+        group = ANIM_MELEE_UNARMED_1;
+    if (!AnimationGroupLoaded(group)) {
+        const char *blockName = CAnimManager::GetAnimBlockName((AssocGroupId)group);
+        if (packetGroup >= ANIM_MELEE_UNARMED_1 && packetGroup <= ANIM_MELEE_KICK_STD)
+            CStreaming::RequestAnimations(CAnimManager::GetAnimationBlockIndex(blockName), STRFLAG_FORCE_LOAD);
+        group = ANIM_MELEE_UNARMED_1;
+    }
+
+    ForceAnimation(ped, (AssocGroupId)group, animId, time, 1.0f);
 }
 
 void ApplyVisual(uint32 now)
@@ -1139,119 +1317,9 @@ void ApplyVisual(uint32 now)
     }
     s_visual.animSpeed += (speed - s_visual.animSpeed) * (dt * 8.0f > 1.0f ? 1.0f : dt * 8.0f);
 
-    // The pedestrian. It keeps following the network even while hidden, so its
-    // first frame after leaving a car is already in the right place.
-    if (s_visual.ped) {
-        CPed *ped = s_visual.ped;
-
-        // Another system can delete a mission entity (script cleanup, the game
-        // loading a save). A freed pointer must not be read.
-        if (!CPools::GetPedPool().IsValidPtr(ped)) {
-            s_visual.ped = NULL;
-            s_visual.initialised = false;
-            return;
-        }
-
-        if (ped->GetPedState() == PED_DIE || ped->GetPedState() == PED_DEAD || ped->m_nFlags.bRemoveFromWorld) {
-            DespawnPed();
-            s_visual.initialised = false;
-            return;
-        }
-
-        ped->m_nFlags.bIsVisible = !inVehicle || s_visual.vehicle == NULL;
-        // While hidden inside its car copy the ghost must not block the local
-        // player with an invisible body.
-        ped->SetUsesCollision(ped->m_nFlags.bIsVisible);
-        // Remove/Add, as CPed::Teleport does: it moves the ped between the
-        // world's sector lists, which a bare SetPosition would not.
-        CWorld::Remove(ped);
-        ped->SetPosition(s_visual.pedPos);
-        ped->SetHeading(s_visual.pedHeading);
-        CWorld::Add(ped);
-        ped->m_fCurrentHeading = s_visual.pedHeading;
-        ped->m_fDesiredHeading = s_visual.pedHeading;
-        ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
-        ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
-        // CPed::SetHealth has no implementation in this decompilation yet; the
-        // fields are public and the ped is undamageable, so write them directly.
-        ped->m_nHealth = s_remote.health > 1.0f ? s_remote.health : 100.0f;
-        ped->m_nArmour = s_remote.armour > 0.0f ? s_remote.armour : 0.0f;
-
-        if (!inVehicle) {
-            // The four full-body animations that show how the ghost moves.
-            static const AnimationId locomotion[4] = {ANIM_STD_IDLE, ANIM_STD_WALK, ANIM_STD_RUN, ANIM_STD_RUNFAST};
-            eMoveState animState;
-            AnimationId animId;
-            CAnimBlendAssociation *anim;
-            int i;
-
-            if (s_visual.animSpeed > 5.5f) {
-                animState = PEDMOVE_SPRINT;
-                animId = ANIM_STD_RUNFAST;
-            } else if (s_visual.animSpeed > 2.2f) {
-                animState = PEDMOVE_RUN;
-                animId = ANIM_STD_RUN;
-            } else if (s_visual.animSpeed > 0.35f) {
-                animState = PEDMOVE_WALK;
-                animId = ANIM_STD_WALK;
-            } else {
-                animState = PEDMOVE_STILL;
-                animId = ANIM_STD_IDLE;
-            }
-            s_visual.moveState = (uint8)animState;
-
-            // A pedestrian with no AI task does not keep its move state or its
-            // animation: the game's own processing kept putting the ghost back
-            // into its standing pose while it slid around. So the state is
-            // written every frame and the locomotion animation's weight is set
-            // directly, after the world's update, which is what this frame
-            // draws. Only the four locomotion animations are touched.
-            ped->SetMoveState(animState);
-            ped->m_eMoveStateAnim = animState;
-
-            anim = RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, (uint32)animId);
-            if (anim == NULL)
-                anim = CAnimManager::BlendAnimation((RpClump *)ped->m_pRwObject, ped->m_motionAnimGroup, animId, 4.0f);
-            if (anim) {
-                anim->SetFlag(ABA_FLAG_ISPLAYING);
-                anim->SetBlend(1.0f, 0.0f);
-                if (animState == PEDMOVE_STILL) {
-                    anim->SetSpeed(1.0f);
-                } else {
-                    // Keep the stride roughly in step with the sliding.
-                    float nominal = animState == PEDMOVE_WALK ? 1.2f : (animState == PEDMOVE_RUN ? 4.5f : 7.0f);
-                    float rate = s_visual.animSpeed / nominal;
-                    if (rate < 0.6f)
-                        rate = 0.6f;
-                    if (rate > 1.6f)
-                        rate = 1.6f;
-                    anim->SetSpeed(rate);
-                }
-            }
-
-            for (i = 0; i < 4; i++) {
-                CAnimBlendAssociation *other;
-                if (locomotion[i] == animId)
-                    continue;
-                other = RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, (uint32)locomotion[i]);
-                if (other && !other->IsFlagSet(ABA_FLAG_ISPARTIAL))
-                    other->SetBlend(0.0f, 0.0f);
-            }
-
-            // CWorld::Process poses every ped before it runs ProcessControl, so
-            // the animation chosen above would only reach the skeleton on the
-            // next frame, after the state had been reset again. Blend it in now
-            // with a zero time step: the current keyframes are applied to the
-            // bones without advancing the animation a second time this frame.
-            RpAnimBlendClumpUpdateAnimations((RpClump *)ped->m_pRwObject, 0.0f, true);
-        }
-
-        ped->UpdateRwMatrix();
-        ped->UpdateRwFrame();
-    }
-
-    // The car copy. Its model streams like any other car; until it arrives the
-    // pedestrian stays visible where it was last on foot.
+    // The car copy first: the pedestrian's seat position is in the car's frame.
+    // Its model streams like any other car; until it arrives the pedestrian
+    // stays visible where it was last on foot.
     if (inVehicle) {
         uint16 model = s_remote.vehicleModel;
 
@@ -1259,6 +1327,7 @@ void ApplyVisual(uint32 now)
             s_visual.vehicle = NULL;
             s_visual.vehicleWaiting = false;
             s_visual.vehicleModel = 0;
+            s_visual.carAnimDone = false;
         }
         if (s_visual.vehicle && s_visual.vehicleModel != model) {
             DespawnVehicle();
@@ -1295,10 +1364,176 @@ void ApplyVisual(uint32 now)
     } else {
         DespawnVehicle();
         s_visual.vehicleModel = 0;
+        s_visual.carAnimDone = false;
+    }
+
+    // The pedestrian. It follows the network on foot and rides in the car copy
+    // while its player drives.
+    if (s_visual.ped) {
+        CPed *ped = s_visual.ped;
+        CVector pedPlace;
+        float pedHeadingNow;
+        bool seated = inVehicle && s_visual.vehicle != NULL;
+
+        // Another system can delete a mission entity (script cleanup, the game
+        // loading a save). A freed pointer must not be read.
+        if (!CPools::GetPedPool().IsValidPtr(ped)) {
+            s_visual.ped = NULL;
+            s_visual.initialised = false;
+            return;
+        }
+
+        if (ped->GetPedState() == PED_DIE || ped->GetPedState() == PED_DEAD || ped->m_nFlags.bRemoveFromWorld) {
+            DespawnPed();
+            s_visual.initialised = false;
+            return;
+        }
+
+        pedPlace = s_visual.pedPos;
+        pedHeadingNow = s_visual.pedHeading;
+
+        if (seated) {
+            CVehicleModelInfo *modelInfo =
+                (CVehicleModelInfo *)CModelInfo::GetModelInfo(s_visual.vehicle->GetModelIndex());
+            if (modelInfo) {
+                CVector seat = modelInfo->GetFrontSeatPosn();
+                int32 base = s_visual.vehicle->GetBaseVehicleType();
+                CMatrix matrix(s_visual.vehicle->GetMatrix());
+                CVector offset;
+
+                // The driver's seat is mirrored on left-hand-drive cars, as
+                // CPed::SetPedPositionInCar does it.
+                if (base != VEHICLE_TYPE_BIKE && base != VEHICLE_TYPE_BOAT)
+                    seat.x = -seat.x;
+                offset = Multiply3x3(matrix, seat);
+                pedPlace = matrix.GetTranslate() + offset;
+                pedHeadingNow = s_visual.vehicle->GetHeading();
+            }
+        }
+
+        // The driver is drawn, not hidden behind the car; collision stays off
+        // so the ghost cannot block the local player.
+        ped->m_nFlags.bIsVisible = true;
+        ped->SetUsesCollision(!seated);
+        // Remove/Add, as CPed::Teleport does: it moves the ped between the
+        // world's sector lists, which a bare SetPosition would not.
+        CWorld::Remove(ped);
+        ped->SetPosition(pedPlace);
+        ped->SetHeading(pedHeadingNow);
+        CWorld::Add(ped);
+        ped->m_fCurrentHeading = pedHeadingNow;
+        ped->m_fDesiredHeading = pedHeadingNow;
+        ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+        ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+        // CPed::SetHealth has no implementation in this decompilation yet; the
+        // fields are public and the ped is undamageable, so write them directly.
+        ped->m_nHealth = s_remote.health > 1.0f ? s_remote.health : 100.0f;
+        ped->m_nArmour = s_remote.armour > 0.0f ? s_remote.armour : 0.0f;
+
+        if (inVehicle) {
+            // Nothing keeps a taskless pedestrian's state on its own.
+            ped->SetMoveState(PEDMOVE_STILL);
+            ped->m_eMoveStateAnim = PEDMOVE_STILL;
+
+            if (seated) {
+                AssocGroupId group;
+                AnimationId animId;
+
+                if (!s_visual.carAnimDone) {
+                    // The game's own entry animation sets up the association and
+                    // stops the pedestrian animations for us.
+                    CCarEnterExit::AddInCarAnim(*s_visual.vehicle, ped, true);
+                    s_visual.carAnimDone = true;
+                }
+                DriverAnimation(s_visual.vehicle, group, animId);
+                ForceAnimation(ped, group, animId, -1.0f, 1.0f);
+            }
+        } else if (s_remote.action == COOP_ACTION_MELEE) {
+            PlayMeleeAnimation(ped, s_remote.actionGroup, s_remote.actionAnim, s_remote.actionTime);
+        } else {
+            // The four full-body animations that show how the ghost moves.
+            eMoveState animState;
+            AnimationId animId;
+            float rate = 1.0f;
+
+            if (s_visual.animSpeed > 5.5f) {
+                animState = PEDMOVE_SPRINT;
+                animId = ANIM_STD_RUNFAST;
+            } else if (s_visual.animSpeed > 2.2f) {
+                animState = PEDMOVE_RUN;
+                animId = ANIM_STD_RUN;
+            } else if (s_visual.animSpeed > 0.35f) {
+                animState = PEDMOVE_WALK;
+                animId = ANIM_STD_WALK;
+            } else {
+                animState = PEDMOVE_STILL;
+                animId = ANIM_STD_IDLE;
+            }
+            s_visual.moveState = (uint8)animState;
+
+            // Keep the stride roughly in step with the sliding.
+            if (animState != PEDMOVE_STILL) {
+                float nominal = animState == PEDMOVE_WALK ? 1.2f : (animState == PEDMOVE_RUN ? 4.5f : 7.0f);
+                rate = s_visual.animSpeed / nominal;
+                if (rate < 0.6f)
+                    rate = 0.6f;
+                if (rate > 1.6f)
+                    rate = 1.6f;
+            }
+
+            // A pedestrian with no AI task does not keep its move state or its
+            // animation: the game's own processing kept putting the ghost back
+            // into its standing pose while it slid around. So the state is
+            // written every frame and the locomotion animation's weight is set
+            // directly, after the world's update, which is what this frame
+            // draws.
+            ped->SetMoveState(animState);
+            ped->m_eMoveStateAnim = animState;
+            ForceAnimation(ped, ped->m_motionAnimGroup, animId, -1.0f, rate);
+        }
+
+        ped->UpdateRwMatrix();
+        ped->UpdateRwFrame();
     }
 }
 
 // ---- packets ----------------------------------------------------------------
+
+// The fighting animations are ordinary clump associations; find the one the
+// local player is playing. Any melee group is accepted (the unarmed styles
+// and the melee weapons), so a punch, a kick and a bat swing all sync with the
+// same code.
+bool FindMeleeAnimation(CPed *ped, uint8 &group, uint16 &animId, float &time)
+{
+    CAnimBlendAssociation *anim;
+    CAnimBlendAssociation *best = NULL;
+
+    if (ped == NULL || ped->m_pRwObject == NULL)
+        return false;
+
+    anim = RpAnimBlendClumpGetFirstAssociation((RpClump *)ped->m_pRwObject);
+    while (anim) {
+        int grp = anim->GetAnimGrp();
+        int id = anim->GetAnimId();
+        // The fighting idle is a stance the player can hold while walking; it
+        // must not replace the walking animation. Attacks, hits and blocks are
+        // short actions and are worth sending.
+        if (grp >= ANIM_MELEE_UNARMED_1 && grp <= ANIM_MELEE_KICK_STD &&
+            id >= ANIM_MELEE_ATTACK_1 && id < ANIM_MELEE_IDLE &&
+            !anim->IsFlagSet(ABA_FLAG_ISPARTIAL) && anim->GetBlendAmount() > 0.35f &&
+            (best == NULL || anim->GetBlendAmount() > best->GetBlendAmount()))
+            best = anim;
+        anim = RpAnimBlendGetNextAssociation(anim);
+    }
+
+    if (best == NULL)
+        return false;
+
+    group = (uint8)best->GetAnimGrp();
+    animId = (uint16)best->GetAnimId();
+    time = best->GetCurrentTime();
+    return true;
+}
 
 void SendState(uint32 now)
 {
@@ -1306,6 +1541,9 @@ void SendState(uint32 now)
     CVehicle *vehicle = NULL;
     CoopState packet;
     bool inVehicle;
+    uint8 actionGroup = 0;
+    uint16 actionAnim = 0;
+    float actionTime = 0.0f;
 
     ped = CWorld::Players[0].pPed;
     if (ped == NULL)
@@ -1324,6 +1562,16 @@ void SendState(uint32 now)
     packet.health = ped->m_nHealth;
     packet.armour = ped->m_nArmour;
     packet.moveState = (uint8)ped->m_eMoveState;
+    packet.hour = CClock::GetGameClockHours();
+    packet.minute = CClock::GetGameClockMinutes();
+    packet.day = CClock::GetGameClockDays();
+    packet.weather = (uint8)CWeather::NewWeatherType;
+    if (FindMeleeAnimation(ped, actionGroup, actionAnim, actionTime)) {
+        packet.action = COOP_ACTION_MELEE;
+        packet.actionGroup = actionGroup;
+        packet.actionAnim = actionAnim;
+        packet.actionTime = actionTime;
+    }
 
     if (vehicle) {
         CVector pos = vehicle->GetPosition();
@@ -1372,6 +1620,36 @@ void SendChat(const char *text, uint32 now)
 
     SendTo(&packet, sizeof(packet));
     AddChatLine(packet.name, packet.text, now);
+}
+
+// A tiny round-trip probe. The answer comes back from the other phone, so the
+// number includes the relay when the room goes through the broker: it is the
+// delay a button press really sees, not a guess.
+void SendPing(uint32 now)
+{
+    CoopPing packet;
+
+    memset(&packet, 0, sizeof(packet));
+    packet.type = COOP_MSG_PING;
+    packet.version = COOP_PROTOCOL;
+    packet.playerId = s_playerId;
+    packet.nonce = ++s_pingNonce;
+
+    s_pingSent = now;
+    s_lastPing = now;
+    SendTo(&packet, sizeof(packet));
+}
+
+void SendPong(uint32 nonce)
+{
+    CoopPing packet;
+
+    memset(&packet, 0, sizeof(packet));
+    packet.type = COOP_MSG_PONG;
+    packet.version = COOP_PROTOCOL;
+    packet.playerId = s_playerId;
+    packet.nonce = nonce;
+    SendTo(&packet, sizeof(packet));
 }
 
 void HandleHello(const sockaddr_in *from, const CoopHello &hello)
@@ -1423,15 +1701,69 @@ void HandleWelcome(const CoopWelcome &welcome)
     CopyText(s_peerName, welcome.name, sizeof(s_peerName));
 }
 
+// Both games keep their own clock and weather; matching them when the player
+// joins makes the two worlds look like one session.
+void SyncWorldFromHost()
+{
+    if (s_remote.hour < 24 && s_remote.minute < 60)
+        CClock::SetGameClock(s_remote.hour, s_remote.minute, s_remote.day > 0 ? s_remote.day : 1);
+    if (s_remote.weather < WEATHER_LAST) {
+        CWeather::OldWeatherType = s_remote.weather;
+        CWeather::NewWeatherType = s_remote.weather;
+    }
+}
+
+// A joining player who loaded a save on the other side of the map would never
+// meet the host. Move them once, next to the host's first known position. Only
+// in freeroam and on foot, so a mission or an interior is never disturbed.
+// Returns true when there is nothing left to wait for.
+bool JoinHostArea(uint32 now)
+{
+    CPlayerPed *ped = CWorld::Players[0].pPed;
+    float dx, dy, dist;
+    CVector target;
+
+    if (s_config.mode != COOP_JOIN || !s_remote.valid)
+        return true;
+
+    // The player may still be loading a save; try again next frame.
+    if (ped == NULL)
+        return false;
+    if (ped->m_nPedFlags.bInVehicle)
+        return true;
+    if (CTheScripts::IsPlayerOnAMission())
+        return true;
+    if (s_remote.pz < -60.0f || s_remote.pz > 300.0f) // an interior or flying
+        return true;
+
+    dx = ped->GetPosition().x - s_remote.px;
+    dy = ped->GetPosition().y - s_remote.py;
+    dist = sqrtf(dx * dx + dy * dy);
+    if (dist < COOP_JOIN_DISTANCE)
+        return true;
+
+    target = CVector(s_remote.px + 1.6f, s_remote.py + 1.6f, s_remote.pz + 0.2f);
+    // Load the collision under the destination first; a long jump would
+    // otherwise drop the player through ground that has not streamed yet.
+    CStreaming::LoadSceneCollision(target);
+    ped->Teleport(target, true);
+    ped->SetHeading(s_remote.heading);
+    AddChatLine("CO-OP", "you joined the host's area", now);
+    return true;
+}
+
 void HandleState(const CoopState &packet, uint32 now)
 {
     bool vehicleChanged;
+    bool first;
     float dt;
 
     // A packet that overtook a newer one (possible on the relay) must not move
     // the ghost back: keep the newest pose.
     if (s_remote.valid && (int32)(packet.sequence - s_remote.sequence) <= 0)
         return;
+
+    first = !s_remote.valid;
 
     vehicleChanged = s_remote.valid &&
                      (((packet.flags ^ s_remote.flags) & COOP_STATE_IN_VEHICLE) != 0 ||
@@ -1508,13 +1840,33 @@ void HandleState(const CoopState &packet, uint32 now)
     s_remote.vvy = packet.vvy;
     s_remote.vvz = packet.vvz;
     s_remote.vheading = packet.vheading;
+    s_remote.hour = packet.hour;
+    s_remote.minute = packet.minute;
+    s_remote.day = packet.day;
+    s_remote.weather = packet.weather;
+    s_remote.action = packet.action;
+    s_remote.actionGroup = packet.actionGroup;
+    s_remote.actionAnim = packet.actionAnim;
+    s_remote.actionTime = packet.actionTime;
     s_lastReceive = now;
+
+    // The first state packet is also the moment the joining phone can put its
+    // player into the host's part of the map. The player may still be on the
+    // loading screen, so the move is retried by PortCoopTick.
+    if (first && s_config.mode == COOP_JOIN) {
+        SyncWorldFromHost();
+        s_joinPending = true;
+        s_joinDeadline = now + 30000;
+    }
 }
 
 void Disconnect(const char *reason)
 {
     s_connected = false;
     s_remote.valid = false;
+    s_rtt = 0;
+    s_pingSent = 0;
+    s_lastPing = 0;
     DespawnVisual();
     if (s_config.mode == COOP_HOST) {
         s_hasPeer = false;
@@ -1574,6 +1926,24 @@ void DispatchPacket(CoopPacket &packet, ssize_t length, const sockaddr_in *from,
                 Disconnect("CO-OP: the other player left");
             else
                 Disconnect("CO-OP: the host closed the game");
+        }
+        break;
+
+    case COOP_MSG_PING:
+        if (s_connected && length >= (ssize_t)sizeof(CoopPing) &&
+            (fromPeer || (otherPlayer && packet.ping.playerId != s_playerId)))
+            SendPong(packet.ping.nonce);
+        break;
+
+    case COOP_MSG_PONG:
+        if (s_connected && length >= (ssize_t)sizeof(CoopPing) && packet.ping.version == COOP_PROTOCOL &&
+            (fromPeer || (otherPlayer && packet.ping.playerId != s_playerId)) &&
+            packet.ping.nonce == s_pingNonce && s_pingSent != 0) {
+            uint32 rtt = now - s_pingSent;
+            if (rtt > 60000)
+                rtt = 60000; // a stale probe is worse than none
+            s_rtt = s_rtt == 0 ? rtt : (s_rtt * 3 + rtt) / 4;
+            s_pingSent = 0;
         }
         break;
 
@@ -1730,6 +2100,12 @@ extern "C" void PortCoopInitialise(void)
     s_lastSend = 0;
     s_lastHello = 0;
     s_lastTick = NowMs();
+    s_lastPing = 0;
+    s_pingNonce = 0;
+    s_pingSent = 0;
+    s_rtt = 0;
+    s_joinPending = false;
+    s_joinDeadline = 0;
 
     FindLocalAddress(s_localAddress, sizeof(s_localAddress), s_altAddress, sizeof(s_altAddress));
 
@@ -1820,9 +2196,16 @@ extern "C" void PortCoopTick(void)
 
         if (s_connected && now - s_lastSend >= COOP_STATE_INTERVAL)
             SendState(now);
+
+        if (s_connected && now - s_lastPing >= COOP_PING_INTERVAL)
+            SendPing(now);
     }
 
     ApplyVisual(now);
+    if (s_joinPending) {
+        if (JoinHostArea(now) || now > s_joinDeadline)
+            s_joinPending = false;
+    }
     UpdateStatusLine(now);
     BuildHud(now);
     s_lastTick = now;
