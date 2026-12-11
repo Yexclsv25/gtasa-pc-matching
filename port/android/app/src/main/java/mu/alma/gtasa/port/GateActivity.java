@@ -80,7 +80,7 @@ public class GateActivity extends Activity {
     private Switch invertXSwitch, invertYSwitch;
     private SliderRow scaleRow, opacityRow, lookRow;
     private Spinner coopModeSpinner;
-    private EditText coopNameField, coopAddrField, coopPortField;
+    private EditText coopNameField, coopAddrField, coopPortField, coopRoomField;
 
     private final List<int[]> resolutions = new ArrayList<int[]>();
     private final List<String> resolutionLabels = new ArrayList<String>();
@@ -403,7 +403,8 @@ public class GateActivity extends Activity {
         coopModeSpinner = new Spinner(this);
         ArrayAdapter<String> coopAdapter = new ArrayAdapter<String>(this,
                 android.R.layout.simple_spinner_item,
-                new String[]{"Off", "Host (this phone)", "Join a host"});
+                new String[]{"Off", "Host (same Wi-Fi)", "Join (same Wi-Fi)", "Host (online room)",
+                        "Join (online room)"});
         coopAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         coopModeSpinner.setAdapter(coopAdapter);
         coopModeSpinner.setSelection(coopModeIndex(prefs.getString(LauncherSettings.KEY_COOP_MODE,
@@ -439,14 +440,23 @@ public class GateActivity extends Activity {
         coopPortField.setHint("7777");
         addRow(root, "Port", coopPortField, true);
 
+        coopRoomField = new EditText(this);
+        coopRoomField.setSingleLine(true);
+        coopRoomField.setInputType(InputType.TYPE_CLASS_TEXT);
+        coopRoomField.setText(prefs.getString(LauncherSettings.KEY_COOP_ROOM, ""));
+        coopRoomField.setTextColor(0xFFE8ECEE);
+        coopRoomField.setHintTextColor(0xFF6B747A);
+        coopRoomField.setHint("Room code for online play (both phones)");
+        addRow(root, "Room", coopRoomField, true);
+
         TextView coopNote = text(
-                "Two phones on the same Wi-Fi or the host's hotspot. For play across the internet, install a free "
-                        + "private network app such as Tailscale on both phones (same account or a shared device): "
-                        + "the host's overlay then shows a second, internet address to type here. A hostname works "
-                        + "too. The host starts a save, and its in-game overlay shows the address the other phone "
-                        + "joins (no server). Freeroam only: players and their cars are shared, while traffic, "
-                        + "missions, damage and the story stay local to each phone. Both phones need this same build "
-                        + "and their own game files.",
+                "Two players, freeroam. Same Wi-Fi or the host's hotspot: one phone hosts and the other joins the "
+                        + "address shown in the host's overlay. Across the internet: pick an online mode on both "
+                        + "phones and enter the same room code (the host may leave it empty to get one). Online mode "
+                        + "meets on a free public relay, so it needs no router setup or account, works on mobile "
+                        + "data, and is slower than same-Wi-Fi play. A Tailscale address or a forwarded port also "
+                        + "works for the direct modes. Both phones need this same build and their own game files; "
+                        + "traffic, missions, damage and the story stay local to each phone.",
                 12, 0xFF7D878D, false);
         coopNote.setPadding(0, dp(2), 0, dp(4));
         root.addView(coopNote);
@@ -762,6 +772,7 @@ public class GateActivity extends Activity {
                 .putString(LauncherSettings.KEY_COOP_NAME, coopNameField.getText().toString().trim())
                 .putString(LauncherSettings.KEY_COOP_ADDR, coopAddrField.getText().toString().trim())
                 .putInt(LauncherSettings.KEY_COOP_PORT, coopPort())
+                .putString(LauncherSettings.KEY_COOP_ROOM, coopRoomField.getText().toString().trim())
                 .apply();
     }
 
@@ -770,6 +781,10 @@ public class GateActivity extends Activity {
             return 1;
         if ("join".equals(value))
             return 2;
+        if ("host_online".equals(value))
+            return 3;
+        if ("join_online".equals(value))
+            return 4;
         return 0;
     }
 
@@ -779,6 +794,10 @@ public class GateActivity extends Activity {
             return "host";
         if (index == 2)
             return "join";
+        if (index == 3)
+            return "host_online";
+        if (index == 4)
+            return "join_online";
         return "off";
     }
 
@@ -833,9 +852,14 @@ public class GateActivity extends Activity {
         out.append("renderer=").append(LauncherSettings.RENDERER).append('\n');
         out.append("audio=").append(soundSwitch.isChecked() ? "on" : "off").append('\n');
         out.append("shadows=").append(selectedShadows()).append('\n');
-        out.append("coop=").append(selectedCoopMode()).append('\n');
+        String coopMode = selectedCoopMode();
+        boolean coopOnline = coopMode.endsWith("_online");
+        String coopRole = coopOnline ? coopMode.substring(0, coopMode.length() - "_online".length()) : coopMode;
+        out.append("coop=").append(coopRole).append('\n');
+        out.append("coop_online=").append(coopOnline ? 1 : 0).append('\n');
         out.append("coop_name=").append(oneLine(coopNameField.getText().toString().trim())).append('\n');
         out.append("coop_addr=").append(oneLine(coopAddrField.getText().toString().trim())).append('\n');
+        out.append("coop_room=").append(oneLine(coopRoomField.getText().toString().trim())).append('\n');
         out.append("coop_port=").append(coopPort()).append('\n');
         try {
             FileWriter writer = new FileWriter(new File(getFilesDir(), "launcher.conf"));

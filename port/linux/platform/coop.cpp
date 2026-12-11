@@ -1,4 +1,6 @@
-// Private LAN co-op for the port: two phones, the same game, freeroam.
+// Private co-op for the port: two phones, the same game, freeroam. The two
+// phones can meet on the same network (UDP, host/join by address) or on a
+// public MQTT broker (a shared room code, no router setup).
 //
 // Each game keeps running its own world. A player sends its own player ped (and
 // the vehicle it drives) to the other phone about 20 times a second, and the
@@ -36,6 +38,7 @@
 #include "Vehicles/Vehicle.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <math.h>
@@ -46,9 +49,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+
+#if !defined(MSG_NOSIGNAL)
+#define MSG_NOSIGNAL 0 // macOS has SO_NOSIGPIPE instead (set in MqttStart)
+#endif
 
 namespace
 {
@@ -192,9 +200,11 @@ enum CoopMode
 struct CoopConfig
 {
     CoopMode mode;
+    bool online; // meet on the public MQTT broker (a room code) instead of UDP on the LAN
     char name[COOP_NAME_LENGTH];
     char address[64];
     int port;
+    char room[32];
 };
 
 struct RemoteState
@@ -352,6 +362,346 @@ void AddChatLine(const char *name, const char *text, uint32 now)
         s_chatCount++;
 }
 
+// ---- the online room's transport (MQTT) -------------------------------------
+//
+// There is no game server. The two phones meet on a public MQTT broker: each
+// publishes its protocol packets to a topic named after a shared room code and
+// subscribes to the same topic, so the broker relays them. QoS 0 suits the
+// small, frequent packets, and the broker keeps no game state.
+//
+// The broker is free and public, meant for testing: anyone who knows the room
+// code can see the room (packets are not encrypted), and its latency is the
+// distance to the broker. A Tailscale address or a forwarded port stays the
+// lower-latency, private option.
+const char *COOP_DEFAULT_BROKER = "broker.hivemq.com";
+const int COOP_BROKER_PORT = 1883;
+
+enum MqttState
+{
+    MQTT_OFF,
+    MQTT_CONNECTING,
+    MQTT_WAIT_CONNACK,
+    MQTT_READY,
+};
+
+int s_mqttSocket = -1;
+int s_mqttState = MQTT_OFF;
+sockaddr_in s_mqttServer;
+bool s_mqttResolved = false;
+char s_mqttClientId[32];
+char s_mqttTopic[64];
+char s_mqttStatus[64];
+uint8 s_mqttIn[8192];
+int s_mqttInLength = 0;
+uint32 s_mqttLastSend = 0;
+uint32 s_mqttLastAttempt = 0;
+uint32 s_mqttAttemptStart = 0;
+
+// ReceivePackets' per-packet handling, shared by the LAN and the broker.
+void DispatchPacket(CoopPacket &packet, ssize_t length, const sockaddr_in *from, uint32 now);
+
+bool MqttReady()
+{
+    return s_mqttState == MQTT_READY;
+}
+
+int MqttEncodeLength(uint8 *out, int length)
+{
+    int count = 0;
+
+    do {
+        uint8 digit = (uint8)(length % 128);
+        length /= 128;
+        if (length)
+            digit |= 0x80;
+        out[count++] = digit;
+    } while (length);
+    return count;
+}
+
+void MqttClose(const char *status)
+{
+    if (s_mqttSocket >= 0)
+        close(s_mqttSocket);
+    s_mqttSocket = -1;
+    s_mqttState = MQTT_OFF;
+    s_mqttInLength = 0;
+    if (status)
+        CopyText(s_mqttStatus, status, sizeof(s_mqttStatus));
+}
+
+bool MqttWrite(const uint8 *data, int length)
+{
+    int sent = 0;
+
+    while (sent < length) {
+        ssize_t count = send(s_mqttSocket, data + sent, (size_t)(length - sent), MSG_NOSIGNAL);
+        if (count > 0) {
+            sent += (int)count;
+            continue;
+        }
+        if (count < 0 && errno == EINTR)
+            continue;
+        return false;
+    }
+    s_mqttLastSend = NowMs();
+    return true;
+}
+
+bool MqttSendConnect()
+{
+    uint8 packet[128];
+    int pos = 0;
+    int nameLength = (int)strlen(s_mqttClientId);
+    int remaining = 10 + 2 + nameLength;
+
+    packet[pos++] = 0x10; // CONNECT
+    pos += MqttEncodeLength(packet + pos, remaining);
+    packet[pos++] = 0;
+    packet[pos++] = 4;
+    memcpy(packet + pos, "MQTT", 4);
+    pos += 4;
+    packet[pos++] = 4;    // 3.1.1
+    packet[pos++] = 0x02; // clean session
+    packet[pos++] = 0;
+    packet[pos++] = 60;   // keepalive, seconds
+    packet[pos++] = (uint8)(nameLength >> 8);
+    packet[pos++] = (uint8)(nameLength & 0xFF);
+    memcpy(packet + pos, s_mqttClientId, nameLength);
+    pos += nameLength;
+    return MqttWrite(packet, pos);
+}
+
+bool MqttSendSubscribe()
+{
+    uint8 packet[128];
+    int pos = 0;
+    int topicLength = (int)strlen(s_mqttTopic);
+    int remaining = 2 + 2 + topicLength + 1;
+
+    packet[pos++] = 0x82; // SUBSCRIBE
+    pos += MqttEncodeLength(packet + pos, remaining);
+    packet[pos++] = 0;
+    packet[pos++] = 1; // packet id
+    packet[pos++] = (uint8)(topicLength >> 8);
+    packet[pos++] = (uint8)(topicLength & 0xFF);
+    memcpy(packet + pos, s_mqttTopic, topicLength);
+    pos += topicLength;
+    packet[pos++] = 0; // QoS 0
+    return MqttWrite(packet, pos);
+}
+
+bool MqttPublish(const void *payload, int length)
+{
+    uint8 packet[512];
+    uint8 header[5];
+    int headerLength;
+    int pos = 0;
+    int topicLength = (int)strlen(s_mqttTopic);
+    int remaining = 2 + topicLength + length;
+
+    if (s_mqttSocket < 0 || s_mqttState != MQTT_READY)
+        return false;
+    if (remaining >= (int)sizeof(packet))
+        return false; // the protocol's packets are about 200 bytes; more is a bug
+
+    packet[pos++] = 0x30; // PUBLISH, QoS 0
+    headerLength = MqttEncodeLength(header, remaining);
+    memcpy(packet + pos, header, headerLength);
+    pos += headerLength;
+    packet[pos++] = (uint8)(topicLength >> 8);
+    packet[pos++] = (uint8)(topicLength & 0xFF);
+    memcpy(packet + pos, s_mqttTopic, topicLength);
+    pos += topicLength;
+    memcpy(packet + pos, payload, length);
+    pos += length;
+    return MqttWrite(packet, pos);
+}
+
+void MqttParse(uint32 now)
+{
+    int offset = 0;
+
+    while (s_mqttInLength - offset >= 2) {
+        uint32 remaining = 0;
+        uint32 multiplier = 1;
+        int pos = offset + 1;
+        int digits = 0;
+        uint8 digit = 0;
+        uint8 type;
+
+        do {
+            if (pos >= s_mqttInLength) {
+                if (offset > 0) {
+                    memmove(s_mqttIn, s_mqttIn + offset, s_mqttInLength - offset);
+                    s_mqttInLength -= offset;
+                }
+                return;
+            }
+            digit = s_mqttIn[pos++];
+            remaining += (digit & 127) * multiplier;
+            multiplier *= 128;
+            digits++;
+        } while ((digit & 128) && digits < 4);
+        if (digits == 4 && (digit & 128)) {
+            s_mqttInLength = 0; // no valid length: drop the stream and reconnect
+            MqttClose("CO-OP ONLINE: the service sent garbage, retrying");
+            return;
+        }
+        if ((uint32)(s_mqttInLength - pos) < remaining)
+            break;
+
+        type = s_mqttIn[offset] >> 4;
+        if (type == 2 && s_mqttState == MQTT_WAIT_CONNACK && remaining >= 2) {
+            if (s_mqttIn[pos + 1] == 0) {
+                if (!MqttSendSubscribe()) {
+                    MqttClose("CO-OP ONLINE: service unavailable, retrying");
+                    return;
+                }
+                s_mqttState = MQTT_READY;
+                CopyText(s_mqttStatus, "connected", sizeof(s_mqttStatus));
+            } else {
+                MqttClose("CO-OP ONLINE: the service refused the connection");
+                return;
+            }
+        } else if (type == 3 && remaining >= 2) {
+            int topicLength = (s_mqttIn[pos] << 8) | s_mqttIn[pos + 1];
+            if (remaining >= (uint32)(2 + topicLength) && s_mqttInLength - pos >= 2 + topicLength) {
+                CoopPacket packet;
+                int payloadLength = (int)remaining - 2 - topicLength;
+
+                memset(&packet, 0, sizeof(packet));
+                if (payloadLength >= 2 && payloadLength <= (int)sizeof(packet)) {
+                    memcpy(&packet, s_mqttIn + pos + 2 + topicLength, (size_t)payloadLength);
+                    DispatchPacket(packet, payloadLength, NULL, now);
+                }
+            }
+        }
+        // CONNACK/SUBACK/PINGRESP and anything else need no handling.
+        offset = pos + (int)remaining;
+    }
+
+    if (offset > 0) {
+        memmove(s_mqttIn, s_mqttIn + offset, s_mqttInLength - offset);
+        s_mqttInLength -= offset;
+    }
+}
+
+void MqttRead(uint32 now)
+{
+    int guard;
+
+    for (guard = 0; guard < 8; guard++) {
+        uint8 buffer[2048];
+        ssize_t count = recv(s_mqttSocket, buffer, sizeof(buffer), 0);
+
+        if (count > 0) {
+            if (s_mqttInLength + (int)count > (int)sizeof(s_mqttIn))
+                s_mqttInLength = 0;
+            if ((int)count > (int)sizeof(s_mqttIn) - s_mqttInLength)
+                count = (ssize_t)(sizeof(s_mqttIn) - s_mqttInLength);
+            memcpy(s_mqttIn + s_mqttInLength, buffer, (size_t)count);
+            s_mqttInLength += (int)count;
+            continue;
+        }
+        if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+            break;
+        MqttClose("CO-OP ONLINE: lost the service, retrying");
+        return;
+    }
+    MqttParse(now);
+}
+
+void MqttStart(uint32 now)
+{
+    int flags;
+    int result;
+
+    s_mqttLastAttempt = now;
+    s_mqttAttemptStart = now;
+    s_mqttInLength = 0;
+    if (!s_mqttResolved) {
+        CopyText(s_mqttStatus, "cannot find the service", sizeof(s_mqttStatus));
+        return;
+    }
+
+    s_mqttSocket = socket(AF_INET, SOCK_STREAM, 0);
+    if (s_mqttSocket < 0) {
+        CopyText(s_mqttStatus, "cannot open a connection", sizeof(s_mqttStatus));
+        return;
+    }
+    flags = fcntl(s_mqttSocket, F_GETFL, 0);
+    fcntl(s_mqttSocket, F_SETFL, flags | O_NONBLOCK);
+
+#if defined(SO_NOSIGPIPE)
+    {
+        int noSigPipe = 1;
+        setsockopt(s_mqttSocket, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
+    }
+#endif
+
+    result = connect(s_mqttSocket, (sockaddr *)&s_mqttServer, sizeof(s_mqttServer));
+    if (result == 0 || errno == EINPROGRESS) {
+        s_mqttState = MQTT_CONNECTING;
+        CopyText(s_mqttStatus, "connecting", sizeof(s_mqttStatus));
+        return;
+    }
+    MqttClose("CO-OP ONLINE: service unavailable, retrying");
+}
+
+void MqttTick(uint32 now)
+{
+    if (s_mqttState == MQTT_OFF) {
+        if (now - s_mqttLastAttempt >= 5000)
+            MqttStart(now);
+        return;
+    }
+
+    if (s_mqttState == MQTT_CONNECTING) {
+        fd_set writable;
+        struct timeval timeout;
+        int error = 0;
+        socklen_t errorLength = sizeof(error);
+
+        FD_ZERO(&writable);
+        FD_SET(s_mqttSocket, &writable);
+        timeout.tv_sec = 0;
+        timeout.tv_usec = 0;
+        if (select(s_mqttSocket + 1, NULL, &writable, NULL, &timeout) <= 0) {
+            if (now - s_mqttAttemptStart > 8000)
+                MqttClose("CO-OP ONLINE: service unavailable, retrying");
+            return;
+        }
+        getsockopt(s_mqttSocket, SOL_SOCKET, SO_ERROR, &error, &errorLength);
+        if (error != 0) {
+            MqttClose("CO-OP ONLINE: service unavailable, retrying");
+            return;
+        }
+        if (!MqttSendConnect()) {
+            MqttClose("CO-OP ONLINE: service unavailable, retrying");
+            return;
+        }
+        s_mqttState = MQTT_WAIT_CONNACK;
+        s_mqttAttemptStart = now;
+        return;
+    }
+
+    if (s_mqttState == MQTT_WAIT_CONNACK) {
+        MqttRead(now);
+        if (s_mqttState == MQTT_WAIT_CONNACK && now - s_mqttAttemptStart > 8000)
+            MqttClose("CO-OP ONLINE: the service did not answer, retrying");
+        return;
+    }
+
+    MqttRead(now);
+    if (s_mqttState == MQTT_READY && now - s_mqttLastSend > 30000) {
+        uint8 ping[2] = {0xC0, 0x00};
+
+        if (!MqttWrite(ping, 2))
+            MqttClose("CO-OP ONLINE: lost the service, retrying");
+    }
+}
+
 // ---- the socket -------------------------------------------------------------
 
 // The host's own address, to put in the overlay. The phone can have more than
@@ -412,9 +762,77 @@ void FindLocalAddress(char *out, int size, char *alt, int altSize)
         CopyText(alt, over, altSize);
 }
 
-bool OpenSocket()
+// ---- the online room's setup ------------------------------------------------
+
+void GenerateRoom(char *out, int size)
 {
-    sockaddr_in local;
+    static const char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    int i;
+
+    if (size < 7) {
+        out[0] = 0;
+        return;
+    }
+    for (i = 0; i < 6; i++)
+        out[i] = alphabet[rand() % (int)(sizeof(alphabet) - 1)];
+    out[6] = 0;
+}
+
+// Room codes are typed on two phones: upper case, letters, digits, '-' and '_'.
+void SanitiseRoom(char *room)
+{
+    int i;
+    int length = 0;
+
+    for (i = 0; room[i]; i++) {
+        char c = room[i];
+
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 'A');
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+            room[length++] = c;
+        if (length >= 24)
+            break;
+    }
+    room[length] = 0;
+    if (length < 3)
+        room[0] = 0;
+}
+
+bool OpenOnline()
+{
+    const char *broker = getenv("GTASA_PORT_COOP_BROKER");
+    struct addrinfo hints;
+    struct addrinfo *found = NULL;
+    char portText[8];
+
+    if (!broker || !*broker)
+        broker = COOP_DEFAULT_BROKER;
+
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    snprintf(portText, sizeof(portText), "%d", COOP_BROKER_PORT);
+    if (getaddrinfo(broker, portText, &hints, &found) != 0 || found == NULL) {
+        if (found)
+            freeaddrinfo(found);
+        SetStatus("CO-OP ONLINE: cannot find the service");
+        return false;
+    }
+    memcpy(&s_mqttServer, found->ai_addr, sizeof(sockaddr_in));
+    freeaddrinfo(found);
+    s_mqttResolved = true;
+
+    snprintf(s_mqttClientId, sizeof(s_mqttClientId), "gtasa-%08x%04x", (unsigned)rand(), (unsigned)getpid());
+    snprintf(s_mqttTopic, sizeof(s_mqttTopic), "gtasa/coop/v1/%s", s_config.room);
+    CopyText(s_mqttStatus, "connecting", sizeof(s_mqttStatus));
+    s_mqttState = MQTT_OFF;
+    MqttStart(NowMs());
+    return true;
+}
+
+bool OpenSocket()
+{    sockaddr_in local;
     int flags;
 
     s_socket = socket(AF_INET, SOCK_DGRAM, 0);
@@ -472,19 +890,28 @@ bool OpenSocket()
 
 void SendTo(const void *data, int length)
 {
+    if (s_config.online) {
+        // The broker is the relay: the room code is the address.
+        MqttPublish(data, length);
+        return;
+    }
     if (s_socket < 0 || !s_hasPeer)
         return;
     sendto(s_socket, data, (size_t)length, 0, (sockaddr *)&s_peer, sizeof(s_peer));
 }
 
-void SendReject(const sockaddr_in &to, uint8 reason)
+void SendReject(const sockaddr_in *to, uint8 reason)
 {
     CoopReject packet;
     memset(&packet, 0, sizeof(packet));
     packet.type = COOP_MSG_REJECT;
     packet.version = COOP_PROTOCOL;
     packet.reason = reason;
-    sendto(s_socket, &packet, sizeof(packet), 0, (const sockaddr *)&to, sizeof(to));
+    if (s_config.online)
+        return; // one peer per room, and a reject would reach that peer too
+    if (!to)
+        return;
+    sendto(s_socket, &packet, sizeof(packet), 0, (const sockaddr *)to, sizeof(*to));
 }
 
 // ---- the ghost's game objects ----------------------------------------------
@@ -829,7 +1256,7 @@ void SendChat(const char *text, uint32 now)
     AddChatLine(packet.name, packet.text, now);
 }
 
-void HandleHello(const sockaddr_in &from, const CoopHello &hello)
+void HandleHello(const sockaddr_in *from, const CoopHello &hello)
 {
     uint32 now = NowMs();
 
@@ -837,12 +1264,15 @@ void HandleHello(const sockaddr_in &from, const CoopHello &hello)
         SendReject(from, COOP_REJECT_VERSION);
         return;
     }
-    if (s_connected && !SameAddress(from, s_peer)) {
+    // On the LAN a second player is refused; in a room there is only one other
+    // player and a reconnect sends HELLO again, so take it as the peer.
+    if (!s_config.online && s_connected && (!from || !SameAddress(*from, s_peer))) {
         SendReject(from, COOP_REJECT_FULL);
         return;
     }
 
-    s_peer = from;
+    if (from)
+        s_peer = *from;
     s_hasPeer = true;
     s_connected = true;
     s_lastReceive = now;
@@ -913,6 +1343,65 @@ void Disconnect(const char *reason)
     SetStatus(reason);
 }
 
+void DispatchPacket(CoopPacket &packet, ssize_t length, const sockaddr_in *from, uint32 now)
+{
+    bool fromPeer = from != NULL && SameAddress(*from, s_peer);
+    // In a room both phones subscribe to the same topic, so each also gets
+    // back what it published. The packets carry the sender's role (0 host,
+    // 1 join); a phone ignores its own role and takes the other one.
+    bool otherPlayer = s_config.online && from == NULL;
+
+    switch (packet.type) {
+    case COOP_MSG_HELLO:
+        if (s_config.mode == COOP_HOST && length >= (ssize_t)sizeof(CoopHello) &&
+            (!s_config.online || packet.hello.playerId != s_playerId))
+            HandleHello(s_config.online ? NULL : from, packet.hello);
+        break;
+
+    case COOP_MSG_WELCOME:
+        if (s_config.mode == COOP_JOIN && length >= (ssize_t)sizeof(CoopWelcome) &&
+            ((otherPlayer && packet.welcome.playerId != s_playerId) || fromPeer))
+            HandleWelcome(packet.welcome);
+        break;
+
+    case COOP_MSG_REJECT:
+        if (s_config.mode == COOP_JOIN && !s_config.online && fromPeer &&
+            length >= (ssize_t)sizeof(CoopReject))
+            SetStatus(packet.reject.reason == COOP_REJECT_FULL ? "CO-OP: the host already has a player"
+                                                               : "CO-OP: the host runs another build");
+        break;
+
+    case COOP_MSG_STATE:
+        if (s_connected && length >= (ssize_t)sizeof(CoopState) &&
+            (fromPeer || (otherPlayer && packet.state.playerId != s_playerId)))
+            HandleState(packet.state, now);
+        break;
+
+    case COOP_MSG_CHAT: {
+        if (!s_connected || length < (ssize_t)sizeof(CoopChat) ||
+            !(fromPeer || (otherPlayer && packet.chat.playerId != s_playerId)))
+            break;
+        packet.chat.name[sizeof(packet.chat.name) - 1] = 0;
+        packet.chat.text[sizeof(packet.chat.text) - 1] = 0;
+        AddChatLine(packet.chat.name, packet.chat.text, now);
+        s_lastReceive = now;
+        break;
+    }
+
+    case COOP_MSG_BYE:
+        if (s_connected && (fromPeer || (otherPlayer && packet.bye.playerId != s_playerId))) {
+            if (s_config.mode == COOP_HOST)
+                Disconnect("CO-OP: the other player left");
+            else
+                Disconnect("CO-OP: the host closed the game");
+        }
+        break;
+
+    default:
+        break;
+    }
+}
+
 void ReceivePackets(uint32 now)
 {
     int i;
@@ -930,50 +1419,7 @@ void ReceivePackets(uint32 now)
         if (length < 2)
             continue;
 
-        switch (packet.type) {
-        case COOP_MSG_HELLO:
-            if (s_config.mode == COOP_HOST && length >= (ssize_t)sizeof(CoopHello))
-                HandleHello(from, packet.hello);
-            break;
-
-        case COOP_MSG_WELCOME:
-            if (s_config.mode == COOP_JOIN && SameAddress(from, s_peer) && length >= (ssize_t)sizeof(CoopWelcome))
-                HandleWelcome(packet.welcome);
-            break;
-
-        case COOP_MSG_REJECT:
-            if (s_config.mode == COOP_JOIN && SameAddress(from, s_peer) && length >= (ssize_t)sizeof(CoopReject))
-                SetStatus(packet.reject.reason == COOP_REJECT_FULL ? "CO-OP: the host already has a player"
-                                                                   : "CO-OP: the host runs another build");
-            break;
-
-        case COOP_MSG_STATE:
-            if (s_connected && SameAddress(from, s_peer) && length >= (ssize_t)sizeof(CoopState))
-                HandleState(packet.state, now);
-            break;
-
-        case COOP_MSG_CHAT: {
-            if (!s_connected || !SameAddress(from, s_peer) || length < (ssize_t)sizeof(CoopChat))
-                break;
-            packet.chat.name[sizeof(packet.chat.name) - 1] = 0;
-            packet.chat.text[sizeof(packet.chat.text) - 1] = 0;
-            AddChatLine(packet.chat.name, packet.chat.text, now);
-            s_lastReceive = now;
-            break;
-        }
-
-        case COOP_MSG_BYE:
-            if (s_connected && SameAddress(from, s_peer)) {
-                if (s_config.mode == COOP_HOST)
-                    Disconnect("CO-OP: the other player left");
-                else
-                    Disconnect("CO-OP: the host closed the game");
-            }
-            break;
-
-        default:
-            break;
-        }
+        DispatchPacket(packet, length, &from, now);
     }
 }
 
@@ -983,6 +1429,26 @@ void UpdateStatusLine(uint32 now)
 
     if (s_configFailed) {
         (void)now;
+        return;
+    }
+
+    if (s_config.online) {
+        if (!MqttReady()) {
+            snprintf(line, sizeof(line), "CO-OP ONLINE %s | %s", s_config.room, s_mqttStatus);
+        } else if (s_config.mode == COOP_HOST) {
+            if (s_connected)
+                snprintf(line, sizeof(line), "CO-OP ONLINE %s | %s joined", s_config.room,
+                         s_peerName[0] ? s_peerName : "player");
+            else
+                snprintf(line, sizeof(line), "CO-OP ONLINE %s | waiting for a player", s_config.room);
+        } else {
+            if (s_connected)
+                snprintf(line, sizeof(line), "CO-OP ONLINE %s | %s", s_config.room,
+                         s_peerName[0] ? s_peerName : "host");
+            else
+                snprintf(line, sizeof(line), "CO-OP ONLINE %s | connecting", s_config.room);
+        }
+        SetStatus(line);
         return;
     }
 
@@ -1064,6 +1530,19 @@ extern "C" void PortCoopInitialise(void)
             s_config.port = port;
     }
 
+    value = getenv("GTASA_PORT_COOP_ONLINE");
+    s_config.online = value && (!strcmp(value, "1") || !strcmp(value, "on") || !strcmp(value, "true"));
+    srand((unsigned)time(NULL) ^ (unsigned)getpid());
+
+    if (s_config.online) {
+        value = getenv("GTASA_PORT_COOP_ROOM");
+        if (value)
+            CopyText(s_config.room, value, sizeof(s_config.room));
+        SanitiseRoom(s_config.room);
+        if (!s_config.room[0] && s_config.mode == COOP_HOST)
+            GenerateRoom(s_config.room, sizeof(s_config.room));
+    }
+
     s_playerId = s_config.mode == COOP_HOST ? 0 : 1;
     s_hasPeer = false;
     s_connected = false;
@@ -1074,24 +1553,42 @@ extern "C" void PortCoopInitialise(void)
 
     FindLocalAddress(s_localAddress, sizeof(s_localAddress), s_altAddress, sizeof(s_altAddress));
 
-    if (s_config.mode == COOP_JOIN && s_config.address[0] == 0) {
-        s_configFailed = true;
-        SetStatus("CO-OP: enter the host's address in the launcher");
-        BuildHud(NowMs());
-        return;
-    }
+    if (s_config.online) {
+        if (s_config.mode == COOP_JOIN && s_config.room[0] == 0) {
+            s_configFailed = true;
+            SetStatus("CO-OP ONLINE: enter the room code in the launcher");
+            BuildHud(NowMs());
+            return;
+        }
+        if (!OpenOnline()) {
+            s_configFailed = true;
+            BuildHud(NowMs());
+            return;
+        }
+    } else {
+        if (s_config.mode == COOP_JOIN && s_config.address[0] == 0) {
+            s_configFailed = true;
+            SetStatus("CO-OP: enter the host's address in the launcher");
+            BuildHud(NowMs());
+            return;
+        }
 
-    if (!OpenSocket()) {
-        s_configFailed = true;
-        BuildHud(NowMs());
-        return;
+        if (!OpenSocket()) {
+            s_configFailed = true;
+            BuildHud(NowMs());
+            return;
+        }
     }
 
     UpdateStatusLine(NowMs());
     BuildHud(NowMs());
-    fprintf(stderr, "coop: %s on port %d, name %s%s%s\n", s_config.mode == COOP_HOST ? "host" : "join",
-            s_config.port, s_config.name, s_config.mode == COOP_JOIN ? ", host " : "",
-            s_config.mode == COOP_JOIN ? s_config.address : "");
+    if (s_config.online)
+        fprintf(stderr, "coop: %s online, room %s, name %s\n", s_config.mode == COOP_HOST ? "host" : "join",
+                s_config.room, s_config.name);
+    else
+        fprintf(stderr, "coop: %s on port %d, name %s%s%s\n", s_config.mode == COOP_HOST ? "host" : "join",
+                s_config.port, s_config.name, s_config.mode == COOP_JOIN ? ", host " : "",
+                s_config.mode == COOP_JOIN ? s_config.address : "");
 }
 
 extern "C" void PortCoopTick(void)
@@ -1119,9 +1616,12 @@ extern "C" void PortCoopTick(void)
         if (s_connected)
             SendChat(queued[i], now);
 
-    if (s_socket >= 0) {
+    if (s_config.online)
+        MqttTick(now);
+    else if (s_socket >= 0)
         ReceivePackets(now);
 
+    if (s_config.online || s_socket >= 0) {
         if (s_config.mode == COOP_JOIN && !s_connected && now - s_lastHello >= COOP_HELLO_INTERVAL) {
             CoopHello hello;
             memset(&hello, 0, sizeof(hello));

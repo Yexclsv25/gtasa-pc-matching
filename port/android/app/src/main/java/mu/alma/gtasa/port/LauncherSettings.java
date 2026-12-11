@@ -21,6 +21,7 @@ final class LauncherSettings {
     static final String KEY_COOP_NAME = "coop_name";
     static final String KEY_COOP_ADDR = "coop_addr";
     static final String KEY_COOP_PORT = "coop_port";
+    static final String KEY_COOP_ROOM = "coop_room";
 
     static final String DEFAULT_DIR = "/storage/emulated/0/GTA-SA";
     static final String DEFAULT_SHADOWS = "low";

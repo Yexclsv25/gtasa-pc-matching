@@ -30,7 +30,7 @@
 /* Bumped with build.gradle's versionName: the launcher shows the same string, so a
  * report can tell a new build from an old one at a glance. */
 #ifndef PORT_VERSION
-#define PORT_VERSION "1.0.8-coop"
+#define PORT_VERSION "1.0.9-coop"
 #endif
 
 /* The folder the player copies the PC game into (GateActivity checks it too). */
@@ -359,6 +359,8 @@ static void read_launcher_conf(const char *internal, char *game_dir, size_t game
     unsetenv("GTASA_PORT_COOP_NAME");
     unsetenv("GTASA_PORT_COOP_ADDR");
     unsetenv("GTASA_PORT_COOP_PORT");
+    unsetenv("GTASA_PORT_COOP_ONLINE");
+    unsetenv("GTASA_PORT_COOP_ROOM");
 
     snprintf(path, sizeof(path), "%s/launcher.conf", internal);
     file = fopen(path, "r");
@@ -403,6 +405,10 @@ static void read_launcher_conf(const char *internal, char *game_dir, size_t game
             setenv("GTASA_PORT_COOP_ADDR", value, 1);
         else if (!strcmp(key, "coop_port") && *value)
             setenv("GTASA_PORT_COOP_PORT", value, 1);
+        else if (!strcmp(key, "coop_online") && *value)
+            setenv("GTASA_PORT_COOP_ONLINE", value, 1);
+        else if (!strcmp(key, "coop_room") && *value)
+            setenv("GTASA_PORT_COOP_ROOM", value, 1);
     }
     fclose(file);
 }

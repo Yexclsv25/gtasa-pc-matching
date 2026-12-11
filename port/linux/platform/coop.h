@@ -1,4 +1,4 @@
-// Private, experimental LAN co-op for the Android port (platform/coop.cpp).
+// Private, experimental co-op for the Android port (platform/coop.cpp).
 //
 // Two players, freeroam only: each phone runs its own single-player game and
 // sends its player (and the car it drives) to the other one. The game's two
@@ -10,10 +10,16 @@
 // environment variables this file reads:
 //
 //   coop=off|host|join      (off by default)
+//   coop_online=0|1         (1: meet on a public MQTT broker in a room code)
+//   coop_room=<code>        (online only; both phones enter the same one)
 //   coop_name=<name>        (shown in the HUD and in chat)
 //   coop_addr=<IPv4|name>   (join only; a literal address or a DNS name, so a
 //                            Tailscale MagicDNS/DDNS name works over the internet)
 //   coop_port=<1-65535>     (default 7777; the host listens on it)
+//
+// $GTASA_PORT_COOP_BROKER overrides the online mode's broker host. Online mode
+// has no encryption: the broker, and anyone who knows the room code, can read
+// the packets. It is a test mode, not a private network.
 //
 // The socket and all game state are touched on the game's thread only
 // (PortCoopInitialise from gtasa_main, PortCoopTick from CGame::Process). The
