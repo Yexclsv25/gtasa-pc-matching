@@ -426,7 +426,7 @@ public class GateActivity extends Activity {
         coopAddrField.setText(prefs.getString(LauncherSettings.KEY_COOP_ADDR, ""));
         coopAddrField.setTextColor(0xFFE8ECEE);
         coopAddrField.setHintTextColor(0xFF6B747A);
-        coopAddrField.setHint("Host IP, e.g. 192.168.1.5");
+        coopAddrField.setHint("Host IP or name, e.g. 192.168.1.5");
         addRow(root, "Host address", coopAddrField, true);
 
         coopPortField = new EditText(this);
@@ -440,10 +440,13 @@ public class GateActivity extends Activity {
         addRow(root, "Port", coopPortField, true);
 
         TextView coopNote = text(
-                "Two phones on the same Wi-Fi. The host starts a save, and its in-game overlay shows the address "
-                        + "the other phone joins (host runs on the host's own player, no server). Freeroam only: "
-                        + "players and their cars are shared, while traffic, missions, damage and the story stay "
-                        + "local to each phone. Both phones need this same build and their own game files.",
+                "Two phones on the same Wi-Fi or the host's hotspot. For play across the internet, install a free "
+                        + "private network app such as Tailscale on both phones (same account or a shared device): "
+                        + "the host's overlay then shows a second, internet address to type here. A hostname works "
+                        + "too. The host starts a save, and its in-game overlay shows the address the other phone "
+                        + "joins (no server). Freeroam only: players and their cars are shared, while traffic, "
+                        + "missions, damage and the story stay local to each phone. Both phones need this same build "
+                        + "and their own game files.",
                 12, 0xFF7D878D, false);
         coopNote.setPadding(0, dp(2), 0, dp(4));
         root.addView(coopNote);

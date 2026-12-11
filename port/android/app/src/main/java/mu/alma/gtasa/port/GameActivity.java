@@ -179,6 +179,10 @@ public class GameActivity extends SDLActivity {
         int padding = (int) (14 * getResources().getDisplayMetrics().density);
         input.setPadding(padding, padding, padding, padding);
 
+        // The dialog is a window of its own and takes the focus from the game;
+        // without this the game freezes while the player types.
+        nativeCoopTyping(true);
+
         coopChatDialog = new AlertDialog.Builder(this)
                 .setTitle("Co-op chat")
                 .setView(input)
@@ -189,7 +193,10 @@ public class GameActivity extends SDLActivity {
                 })
                 .setNegativeButton("Cancel", null)
                 .create();
-        coopChatDialog.setOnDismissListener(dialog -> coopChatDialog = null);
+        coopChatDialog.setOnDismissListener(dialog -> {
+            coopChatDialog = null;
+            nativeCoopTyping(false);
+        });
         coopChatDialog.show();
         input.requestFocus();
         if (coopChatDialog.getWindow() != null)
@@ -320,6 +327,8 @@ public class GameActivity extends SDLActivity {
     private static native String nativeCoopHud();
 
     private static native void nativeCoopChat(String text);
+
+    private static native void nativeCoopTyping(boolean typing);
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {

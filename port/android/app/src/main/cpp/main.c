@@ -30,7 +30,7 @@
 /* Bumped with build.gradle's versionName: the launcher shows the same string, so a
  * report can tell a new build from an old one at a glance. */
 #ifndef PORT_VERSION
-#define PORT_VERSION "1.0.7-coop"
+#define PORT_VERSION "1.0.8-coop"
 #endif
 
 /* The folder the player copies the PC game into (GateActivity checks it too). */
@@ -66,6 +66,10 @@ extern void PortCheatRequest(const char *code);
  * a chat line typed in the UI. */
 extern void PortCoopChat(const char *text);
 extern void PortCoopHud(char *out, int size);
+
+/* The co-op chat dialog has the window focus while the player types; the game
+ * keeps running (platform/osw_linux.cpp's focus handler). */
+extern void PortWindowLockFocus(int locked);
 
 JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeSetPaused(JNIEnv *env, jclass clazz, jboolean paused)
 {
@@ -161,6 +165,14 @@ JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeCoopChat(JNIEn
         PortCoopChat(chars);
         (*env)->ReleaseStringUTFChars(env, text, chars);
     }
+}
+
+JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeCoopTyping(JNIEnv *env, jclass clazz,
+                                                                             jboolean typing)
+{
+    (void)env;
+    (void)clazz;
+    PortWindowLockFocus(typing ? 1 : 0);
 }
 
 /* ---- the game's stdout/stderr into logcat and a file --------------------- */

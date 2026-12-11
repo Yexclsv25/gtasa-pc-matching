@@ -40,6 +40,7 @@
 #include <ifaddrs.h>
 #include <math.h>
 #include <net/if.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -241,6 +242,7 @@ bool s_connected = false;
 uint8 s_playerId = 0;
 char s_peerName[COOP_NAME_LENGTH];
 char s_localAddress[64];
+char s_altAddress[64];
 char s_status[192];
 uint32 s_lastSend = 0;
 uint32 s_lastHello = 0;
@@ -352,20 +354,29 @@ void AddChatLine(const char *name, const char *text, uint32 now)
 
 // ---- the socket -------------------------------------------------------------
 
-void FindLocalAddress(char *out, int size)
+// The host's own address, to put in the overlay. The phone can have more than
+// one useful one: the Wi-Fi address for a player on the same router, and a
+// VPN's (Tailscale and the like give a 100.64.0.0/10 address) for a player
+// anywhere on the internet. Both are reported; the caller shows the second as
+// an alternative when they differ.
+void FindLocalAddress(char *out, int size, char *alt, int altSize)
 {
     struct ifaddrs *list = NULL;
     struct ifaddrs *entry;
     char fallback[64];
+    char over[64];
 
     out[0] = 0;
+    alt[0] = 0;
     fallback[0] = 0;
+    over[0] = 0;
     if (getifaddrs(&list) != 0)
         return;
 
     for (entry = list; entry; entry = entry->ifa_next) {
         sockaddr_in *address;
         char text[64];
+        uint32 hostAddress;
 
         if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET)
             continue;
@@ -375,6 +386,12 @@ void FindLocalAddress(char *out, int size)
         if (!inet_ntop(AF_INET, &address->sin_addr, text, sizeof(text)))
             continue;
 
+        // Tailscale's 100.64.0.0/10 (the address a tailnet gives a device):
+        // this one reaches the phone from any network.
+        hostAddress = ntohl(address->sin_addr.s_addr);
+        if ((hostAddress & 0xFFC00000u) == 0x64400000u && !over[0])
+            CopyText(over, text, sizeof(over));
+
         // Wi-Fi first: the other phone is on the same network. Mobile data
         // addresses stay as a last resort, for a host that shares its hotspot.
         if (!fallback[0])
@@ -382,12 +399,17 @@ void FindLocalAddress(char *out, int size)
         if (strncmp(entry->ifa_name, "wlan", 4) == 0 || strncmp(entry->ifa_name, "ap", 2) == 0 ||
             strncmp(entry->ifa_name, "swlan", 5) == 0) {
             CopyText(out, text, size);
+            if (over[0] && strcmp(over, out) != 0)
+                CopyText(alt, over, altSize);
             freeifaddrs(list);
             return;
         }
     }
     freeifaddrs(list);
-    CopyText(out, fallback, size);
+    if (!out[0])
+        CopyText(out, fallback, size);
+    if (over[0] && strcmp(over, out) != 0)
+        CopyText(alt, over, altSize);
 }
 
 bool OpenSocket()
@@ -419,15 +441,29 @@ bool OpenSocket()
             return false;
         }
     } else {
+        struct addrinfo hints;
+        struct addrinfo *found = NULL;
+
         memset(&s_peer, 0, sizeof(s_peer));
         s_peer.sin_family = AF_INET;
         s_peer.sin_port = htons((uint16)s_config.port);
-        if (inet_pton(AF_INET, s_config.address, &s_peer.sin_addr) != 1) {
+
+        // A literal IPv4 address or a name. Names make play over the internet
+        // possible without an IP: a Tailscale MagicDNS name, a DDNS name, or
+        // a VPN's name. Only IPv4 is used (the protocol's addresses are).
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (getaddrinfo(s_config.address, NULL, &hints, &found) != 0 || found == NULL) {
+            if (found)
+                freeaddrinfo(found);
             close(s_socket);
             s_socket = -1;
-            SetStatus("CO-OP: the host address is not an IPv4 address");
+            SetStatus("CO-OP: cannot find the host address");
             return false;
         }
+        s_peer.sin_addr = ((sockaddr_in *)found->ai_addr)->sin_addr;
+        freeaddrinfo(found);
         s_hasPeer = true;
     }
 
@@ -962,6 +998,12 @@ void UpdateStatusLine(uint32 now)
         else
             snprintf(line, sizeof(line), "CO-OP HOST %s:%d | waiting for a player", s_localAddress,
                      s_config.port);
+        // A tailnet/VPN address reaches this phone from any network; it is a
+        // second address, so show it under the Wi-Fi one.
+        if (s_altAddress[0]) {
+            size_t used = strlen(line);
+            snprintf(line + used, sizeof(line) - used, "\nCO-OP INTERNET %s:%d", s_altAddress, s_config.port);
+        }
         SetStatus(line);
         break;
 
@@ -992,6 +1034,7 @@ extern "C" void PortCoopInitialise(void)
     CopyText(s_config.name, "Player", sizeof(s_config.name));
     s_config.port = COOP_DEFAULT_PORT;
     s_localAddress[0] = 0;
+    s_altAddress[0] = 0;
     s_configFailed = false;
 
     mode = getenv("GTASA_PORT_COOP");
@@ -1029,7 +1072,7 @@ extern "C" void PortCoopInitialise(void)
     s_lastHello = 0;
     s_lastTick = NowMs();
 
-    FindLocalAddress(s_localAddress, sizeof(s_localAddress));
+    FindLocalAddress(s_localAddress, sizeof(s_localAddress), s_altAddress, sizeof(s_altAddress));
 
     if (s_config.mode == COOP_JOIN && s_config.address[0] == 0) {
         s_configFailed = true;

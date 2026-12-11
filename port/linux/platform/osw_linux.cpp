@@ -89,6 +89,16 @@ uint32 gGameState;
 psGlobalType PsGlobal;
 RwUInt32 dwTotalVideoMemory = 256u << 20;  // what GetVideoModeStringArray_ weighs a mode against
 RwBool bWindowActive;
+// The co-op chat dialog is a window of its own: Android takes the focus from
+// the game's window while the player types, and a focus loss would freeze the
+// game. While locked, a focus loss is ignored, and so is the gain that follows
+// it when the dialog closes (there was no loss to recover from).
+static RwBool windowFocusLocked;
+static RwBool windowFocusIgnored;
+extern "C" void PortWindowLockFocus(int locked)
+{
+    windowFocusLocked = locked ? TRUE : FALSE;
+}
 RwBool bRWInitialised;
 RwBool videoModeNotSelected = TRUE;
 RwBool ForegroundApp = TRUE;
@@ -1564,10 +1574,21 @@ static void HandleEvent(const PortEvent &event)
         if (getenv("GTASA_PORT_TRACE"))
             fprintf(stderr, "SDL2: focus %s\n", event.down ? "gained" : "lost");  // #4681
         if (!event.down) {
+            // The co-op chat dialog has the focus: keep the game running while
+            // the player types instead of freezing the world behind it.
+            if (windowFocusLocked) {
+                windowFocusIgnored = TRUE;
+                break;
+            }
+            windowFocusIgnored = FALSE;
             AudioEngine.PauseAllSounds();
             ForegroundApp = FALSE;
             RsEventHandler(rsACTIVATE, (void *)FALSE);
         } else {
+            if (windowFocusIgnored) {
+                windowFocusIgnored = FALSE;
+                break;
+            }
             AudioEngine.ResumeAllSounds();
             PortWindowShowCursor(false);
             RsEventHandler(rsACTIVATE, (void *)TRUE);
@@ -1754,6 +1775,8 @@ extern "C" void PortAndroidActivityPaused(int paused)
 {
     if (paused)
     {
+        // a backgrounded app is a real pause: a chat focus lock is over
+        windowFocusIgnored = FALSE;
         __atomic_store_n(&IsAndroidPaused, 1, __ATOMIC_SEQ_CST);
         PortRenderQueueWake();
         // wait (bounded) for the render queue's thread to release the context: Android

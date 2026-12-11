@@ -11,7 +11,8 @@
 //
 //   coop=off|host|join      (off by default)
 //   coop_name=<name>        (shown in the HUD and in chat)
-//   coop_addr=<host IPv4>   (join only)
+//   coop_addr=<IPv4|name>   (join only; a literal address or a DNS name, so a
+//                            Tailscale MagicDNS/DDNS name works over the internet)
 //   coop_port=<1-65535>     (default 7777; the host listens on it)
 //
 // The socket and all game state are touched on the game's thread only
