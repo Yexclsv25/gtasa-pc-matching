@@ -40,7 +40,6 @@
 #include "Peds/population.h"
 #include "Renderer/Streaming.h"
 #include "Renderer/weather.h"
-#include "Task/TaskCarUtils.h"
 #include "Vehicles/Vehicle.h"
 
 #include <arpa/inet.h>
@@ -286,7 +285,6 @@ struct Visual
     bool vehicleWaiting;
     bool initialised;
     bool inVehicle;
-    bool carAnimDone;
     uint8 moveState;
     float animSpeed; // metres per second, smoothed: picks the ghost's animation
     CVector pedPos;
@@ -1024,7 +1022,6 @@ void DespawnVehicle()
         s_visual.vehicle = NULL;
     }
     s_visual.vehicleWaiting = false;
-    s_visual.carAnimDone = false;
 }
 
 void DespawnVisual()
@@ -1036,7 +1033,6 @@ void DespawnVisual()
     s_visual.moveState = 255;
     s_visual.animSpeed = 0.0f;
     s_visual.inVehicle = false;
-    s_visual.carAnimDone = false;
 }
 
 bool SpawnPed()
@@ -1108,7 +1104,6 @@ bool SpawnVehicle(uint16 model)
     s_visual.vehicle = vehicle;
     s_visual.vehicleModel = model;
     s_visual.vehicleWaiting = false;
-    s_visual.carAnimDone = false;
     return true;
 }
 
@@ -1129,7 +1124,7 @@ void MoveTowards(CVector &current, const CVector &target, float factor)
 }
 
 // The animation an ordinary driver of this car plays. Mirrors the choice the
-// game's own CCarEnterExit::AddInCarAnim makes for a driver.
+// game's own car-entry code makes for a driver.
 void DriverAnimation(CVehicle *vehicle, AssocGroupId &group, AnimationId &animId)
 {
     group = ANIM_STD_PED;
@@ -1218,8 +1213,9 @@ void PlayMeleeAnimation(CPed *ped, uint8 packetGroup, uint16 packetAnim, float t
         group = ANIM_MELEE_UNARMED_1;
     if (!AnimationGroupLoaded(group)) {
         const char *blockName = CAnimManager::GetAnimBlockName((AssocGroupId)group);
-        if (packetGroup >= ANIM_MELEE_UNARMED_1 && packetGroup <= ANIM_MELEE_KICK_STD)
-            CStreaming::RequestAnimations(CAnimManager::GetAnimationBlockIndex(blockName), STRFLAG_FORCE_LOAD);
+        int blockIndex = CAnimManager::GetAnimationBlockIndex(blockName);
+        if (blockIndex >= 0)
+            CStreaming::RequestAnimations(blockIndex, STRFLAG_FORCE_LOAD);
         group = ANIM_MELEE_UNARMED_1;
     }
 
@@ -1327,7 +1323,6 @@ void ApplyVisual(uint32 now)
             s_visual.vehicle = NULL;
             s_visual.vehicleWaiting = false;
             s_visual.vehicleModel = 0;
-            s_visual.carAnimDone = false;
         }
         if (s_visual.vehicle && s_visual.vehicleModel != model) {
             DespawnVehicle();
@@ -1364,7 +1359,6 @@ void ApplyVisual(uint32 now)
     } else {
         DespawnVehicle();
         s_visual.vehicleModel = 0;
-        s_visual.carAnimDone = false;
     }
 
     // The pedestrian. It follows the network on foot and rides in the car copy
@@ -1439,13 +1433,18 @@ void ApplyVisual(uint32 now)
                 AssocGroupId group;
                 AnimationId animId;
 
-                if (!s_visual.carAnimDone) {
-                    // The game's own entry animation sets up the association and
-                    // stops the pedestrian animations for us.
-                    CCarEnterExit::AddInCarAnim(*s_visual.vehicle, ped, true);
-                    s_visual.carAnimDone = true;
-                }
                 DriverAnimation(s_visual.vehicle, group, animId);
+                // A bike's animation lives in its own block, streamed with the
+                // bike. Until it is there, a car's sitting pose keeps the ghost
+                // in the seat instead of standing through it.
+                if (!AnimationGroupLoaded((int)group)) {
+                    const char *blockName = CAnimManager::GetAnimBlockName(group);
+                    int blockIndex = CAnimManager::GetAnimationBlockIndex(blockName);
+                    if (blockIndex >= 0)
+                        CStreaming::RequestAnimations(blockIndex, STRFLAG_FORCE_LOAD);
+                    group = ANIM_STD_PED;
+                    animId = ANIM_STD_CAR_SIT;
+                }
                 ForceAnimation(ped, group, animId, -1.0f, 1.0f);
             }
         } else if (s_remote.action == COOP_ACTION_MELEE) {
