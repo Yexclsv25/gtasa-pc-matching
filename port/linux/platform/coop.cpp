@@ -21,6 +21,9 @@
 // does nothing at all.
 #include "coop.h"
 
+#include "Animation/AnimBlendAssociation.h"
+#include "Animation/AnimManager.h"
+#include "Animation/RpAnimBlend.h"
 #include "Control/carctrl.h"
 #include "Core/Pools.h"
 #include "Core/Timer.h"
@@ -232,6 +235,7 @@ struct Visual
     bool vehicleWaiting;
     bool initialised;
     uint8 moveState;
+    float animSpeed; // metres per second, smoothed: picks the ghost's animation
     CVector pedPos;
     float pedHeading;
     CVector vehiclePos;
@@ -254,6 +258,7 @@ char s_peerName[COOP_NAME_LENGTH];
 char s_localAddress[64];
 char s_altAddress[64];
 char s_status[192];
+char s_animDebug[96]; // temporary: what the ghost's animation is doing, shown in the HUD
 uint32 s_lastSend = 0;
 uint32 s_lastHello = 0;
 uint32 s_lastReceive = 0;
@@ -331,6 +336,9 @@ void BuildHud(uint32 now)
         used = 0;
     if (used > (int)sizeof(text) - 1)
         used = sizeof(text) - 1;
+
+    if (s_animDebug[0])
+        used += snprintf(text + used, sizeof(text) - used, "\n%s", s_animDebug);
 
     for (i = 0; i < s_chatCount; i++) {
         int index = (s_chatCount - 1 - i + COOP_CHAT_LINES) % COOP_CHAT_LINES;
@@ -944,6 +952,8 @@ void DespawnVisual()
     s_visual.vehicleModel = 0;
     s_visual.initialised = false;
     s_visual.moveState = 255;
+    s_visual.animSpeed = 0.0f;
+    s_animDebug[0] = 0;
 }
 
 bool SpawnPed()
@@ -980,6 +990,7 @@ bool SpawnPed()
 
     s_visual.ped = ped;
     s_visual.moveState = 255;
+    s_visual.animSpeed = 0.0f;
     return true;
 }
 
@@ -1035,8 +1046,10 @@ void ApplyVisual(uint32 now)
     bool inVehicle;
     CVector pedTarget;
     CVector vehicleTarget;
+    CVector previousPedPos;
     float dt;
     float factor;
+    float speed;
     bool snap;
 
     if (!s_connected || !s_remote.valid) {
@@ -1068,6 +1081,7 @@ void ApplyVisual(uint32 now)
            (s_visual.pedPos - pedTarget).Magnitude() > COOP_SNAP_DISTANCE ||
            (inVehicle && (s_visual.vehiclePos - vehicleTarget).Magnitude() > COOP_SNAP_DISTANCE);
 
+    previousPedPos = s_visual.pedPos;
     if (snap) {
         s_visual.pedPos = pedTarget;
         s_visual.pedHeading = s_remote.heading;
@@ -1081,6 +1095,18 @@ void ApplyVisual(uint32 now)
         s_visual.pedHeading += NormaliseAngle(s_remote.heading - s_visual.pedHeading) * factor;
         s_visual.vehicleHeading += NormaliseAngle(s_remote.vheading - s_visual.vehicleHeading) * factor;
     }
+
+    // How fast the ghost is actually sliding, smoothed over a few frames. The
+    // animation follows this and not the sender's move state: the ped is a
+    // mission pedestrian with no AI task, so nothing keeps its move state set,
+    // and the interpolated movement is what the player sees anyway.
+    speed = 0.0f;
+    if (!snap && dt > 0.001f) {
+        speed = (s_visual.pedPos - previousPedPos).Magnitude2D() / dt;
+        if (!(speed > 0.0f) || speed > 30.0f) // not a number, or a teleport
+            speed = 0.0f;
+    }
+    s_visual.animSpeed += (speed - s_visual.animSpeed) * (dt * 8.0f > 1.0f ? 1.0f : dt * 8.0f);
 
     // The pedestrian. It keeps following the network even while hidden, so its
     // first frame after leaving a car is already in the right place.
@@ -1120,12 +1146,88 @@ void ApplyVisual(uint32 now)
         ped->m_nHealth = s_remote.health > 1.0f ? s_remote.health : 100.0f;
         ped->m_nArmour = s_remote.armour > 0.0f ? s_remote.armour : 0.0f;
 
-        if (!inVehicle && s_visual.moveState != s_remote.moveState) {
-            s_visual.moveState = s_remote.moveState;
-            if (s_remote.moveState <= PEDMOVE_SPRINT) {
-                ped->SetMoveState((eMoveState)s_remote.moveState);
-                ped->SetMoveAnim();
+        if (!inVehicle) {
+            // The four full-body animations that show how the ghost moves.
+            static const AnimationId locomotion[4] = {ANIM_STD_IDLE, ANIM_STD_WALK, ANIM_STD_RUN, ANIM_STD_RUNFAST};
+            eMoveState animState;
+            AnimationId animId;
+            CAnimBlendAssociation *anim;
+            float blendBefore;
+            float timeBefore;
+            uint8 stateBefore;
+            int i;
+
+            if (s_visual.animSpeed > 5.5f) {
+                animState = PEDMOVE_SPRINT;
+                animId = ANIM_STD_RUNFAST;
+            } else if (s_visual.animSpeed > 2.2f) {
+                animState = PEDMOVE_RUN;
+                animId = ANIM_STD_RUN;
+            } else if (s_visual.animSpeed > 0.35f) {
+                animState = PEDMOVE_WALK;
+                animId = ANIM_STD_WALK;
+            } else {
+                animState = PEDMOVE_STILL;
+                animId = ANIM_STD_IDLE;
             }
+            s_visual.moveState = (uint8)animState;
+
+            // A pedestrian with no AI task does not keep its move state or its
+            // animation: the game's own processing kept putting the ghost back
+            // into its standing pose while it slid around. So the state is
+            // written every frame and the locomotion animation's weight is set
+            // directly, after the world's update, which is what this frame
+            // draws. Only the four locomotion animations are touched.
+            stateBefore = (uint8)ped->m_eMoveState;
+            anim = RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, (uint32)animId);
+            blendBefore = anim ? anim->GetBlendAmount() : -1.0f;
+            timeBefore = anim ? anim->GetCurrentTime() : -1.0f;
+
+            ped->SetMoveState(animState);
+            ped->m_eMoveStateAnim = animState;
+
+            if (anim == NULL)
+                anim = CAnimManager::BlendAnimation((RpClump *)ped->m_pRwObject, ped->m_motionAnimGroup, animId, 4.0f);
+            if (anim) {
+                anim->SetFlag(ABA_FLAG_ISPLAYING);
+                anim->SetBlend(1.0f, 0.0f);
+                if (animState == PEDMOVE_STILL) {
+                    anim->SetSpeed(1.0f);
+                } else {
+                    // Keep the stride roughly in step with the sliding.
+                    float nominal = animState == PEDMOVE_WALK ? 1.2f : (animState == PEDMOVE_RUN ? 4.5f : 7.0f);
+                    float rate = s_visual.animSpeed / nominal;
+                    if (rate < 0.6f)
+                        rate = 0.6f;
+                    if (rate > 1.6f)
+                        rate = 1.6f;
+                    anim->SetSpeed(rate);
+                }
+            }
+
+            for (i = 0; i < 4; i++) {
+                CAnimBlendAssociation *other;
+                if (locomotion[i] == animId)
+                    continue;
+                other = RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, (uint32)locomotion[i]);
+                if (other && !other->IsFlagSet(ABA_FLAG_ISPARTIAL))
+                    other->SetBlend(0.0f, 0.0f);
+            }
+
+            // CWorld::Process poses every ped before it runs ProcessControl, so
+            // the animation chosen above would only reach the skeleton on the
+            // next frame, after the state had been reset again. Blend it in now
+            // with a zero time step: the current keyframes are applied to the
+            // bones without advancing the animation a second time this frame.
+            RpAnimBlendClumpUpdateAnimations((RpClump *)ped->m_pRwObject, 0.0f, true);
+
+            // Temporary, for field reports: anim id, its weight and time as the
+            // world left them, the offscreen flag, the ped state and the speed.
+            snprintf(s_animDebug, sizeof(s_animDebug), "a%d w%.2f t%.2f os%d st%d v%.1f", (int)animId,
+                     blendBefore, timeBefore, (int)(ped->m_nFlags.bOffscreen ? 1 : 0), (int)stateBefore,
+                     s_visual.animSpeed);
+        } else {
+            s_animDebug[0] = 0;
         }
 
         ped->UpdateRwMatrix();
