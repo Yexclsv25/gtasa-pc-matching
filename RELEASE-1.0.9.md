@@ -57,6 +57,9 @@ ObjectPool = 500       ; default 350, max 700
 StreamingMemory = 96   ; MB; default is the game's own
 ```
 
+Values may only be raised: the game's save/replay tables and loops are sized
+for the defaults, so a smaller value is clamped back up and logged.
+
 The pools are created at these sizes and the arrays indexed by a pool slot are
 sized for the maximum, so raising them is safe. IDs that would need new
 streaming tables (the full Fastman92 model-ID limits) are **not** raised: a

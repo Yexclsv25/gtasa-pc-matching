@@ -86,23 +86,23 @@ void ApplyKey(const std::string &key, const char *value)
 
     if (key == "pedpool" || key == "peds" || key == "maxpeds")
     {
-        int wanted = Clamp(number, 20, NUM_PEDS_MAX);
+        int wanted = Clamp(number, NUM_PEDS, NUM_PEDS_MAX);
         if (wanted != number)
-            Log("PedPool %d is outside 20..%d, using %d", number, NUM_PEDS_MAX, wanted);
+            Log("PedPool %d is outside %d..%d, using %d", number, NUM_PEDS, NUM_PEDS_MAX, wanted);
         gPedPool = wanted;
     }
     else if (key == "vehiclepool" || key == "vehicles" || key == "maxvehicles")
     {
-        int wanted = Clamp(number, 20, NUM_VEHICLES_MAX);
+        int wanted = Clamp(number, NUM_VEHICLES, NUM_VEHICLES_MAX);
         if (wanted != number)
-            Log("VehiclePool %d is outside 20..%d, using %d", number, NUM_VEHICLES_MAX, wanted);
+            Log("VehiclePool %d is outside %d..%d, using %d", number, NUM_VEHICLES, NUM_VEHICLES_MAX, wanted);
         gVehiclePool = wanted;
     }
     else if (key == "objectpool" || key == "objects" || key == "maxobjects")
     {
-        int wanted = Clamp(number, 50, NUM_OBJECTS_MAX);
+        int wanted = Clamp(number, NUM_OBJECTS, NUM_OBJECTS_MAX);
         if (wanted != number)
-            Log("ObjectPool %d is outside 50..%d, using %d", number, NUM_OBJECTS_MAX, wanted);
+            Log("ObjectPool %d is outside %d..%d, using %d", number, NUM_OBJECTS, NUM_OBJECTS_MAX, wanted);
         gObjectPool = wanted;
     }
     else if (key == "streamingmemory" || key == "streamingmemorymb" || key == "memory")

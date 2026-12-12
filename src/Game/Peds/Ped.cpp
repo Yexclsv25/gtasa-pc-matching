@@ -4312,7 +4312,8 @@ bool CPed::IsPointerValid()
     // GetIndex gives the handle (slot << 8 | reference)
     Index = CPools::GetPedPool().GetIndex(this) >> POOL_INDEX_SHIFT;
 
-    if (Index < 0 || Index >= NUM_PEDS)
+    // the pool's own size, which the limit adjuster can raise
+    if (Index < 0 || Index >= CPools::GetPedPool().GetSize())
         return false;
 
     if (m_listEntryInfo.GetHeadPtr() == NULL && this != FindPlayerPed())

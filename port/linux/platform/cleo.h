@@ -16,10 +16,10 @@
 // Scans the game's modloader and CLEO folders once and logs what it found.
 // Called after PortSelectDataDirectory and PortModLoaderInitialise, before the
 // game reads anything; scripts start when the player ped exists.
-void PortCleoInitialise();
+extern "C" void PortCleoInitialise();
 
 // One frame of the scripts. Called from CGame::Process, as co-op's tick is.
-void PortCleoTick();
+extern "C" void PortCleoTick();
 
 // Called by CRunningScript::ProcessOneCommand for a command at or above
 // 0x0A8C. Returns the same value ProcessOneCommand does: 0 continue, 1 stop.

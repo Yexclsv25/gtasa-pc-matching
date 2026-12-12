@@ -1596,12 +1596,12 @@ extern "C" signed char PortCleoProcessOpcode(CRunningScript *script, int command
     return 1;
 }
 
-void PortCleoInitialise()
+extern "C" void PortCleoInitialise()
 {
     Scan();
 }
 
-void PortCleoTick()
+extern "C" void PortCleoTick()
 {
     CPlayerPed *player = FindPlayerPed(0);
     if (!player)
